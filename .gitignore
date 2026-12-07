@@ -1,0 +1,10 @@
+/.runtime/
+/.venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+pokedev.env
+kiro_key.txt
+*.sqlite3*

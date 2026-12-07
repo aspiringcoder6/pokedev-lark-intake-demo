@@ -1,2 +1,75 @@
-# pokedev-lark-intake-demo
-Standalone PokeDev Intake Desk demo for Lark and Kiro CLI
+# Intake Desk
+
+Demo tiếp nhận yêu cầu từ một nhóm Lark. Bot làm rõ yêu cầu trong thread rồi gửi bản tóm tắt hồ sơ và kế hoạch thực hiện. Dashboard hiển thị tin nguồn, hội thoại, các bước xử lý và trang HTML.
+
+Repo đóng gói client Kiro ACP, giao diện và các mẫu phân tích dùng trong demo. Có thể chạy trực tiếp từ thư mục này.
+
+## Chạy thử trên máy
+
+Dùng Python 3.12 trở lên. Từ thư mục này, chạy:
+
+```powershell
+python app.py
+```
+
+Mở [dashboard](http://127.0.0.1:4317/), chọn **Gửi sự kiện thử → Điền ví dụ → Gửi yêu cầu**. Khi trạng thái chuyển sang **Có hồ sơ**, chọn **Mở hồ sơ** hoặc **Tải HTML**. Chế độ mặc định dùng dữ liệu mẫu và chạy offline. Tin tự nhập cho ra bản khung để thử luồng. Tin ví dụ có bộ yêu cầu, tiêu chí nghiệm thu và kế hoạch chi tiết.
+
+## Thử bằng Kiro CLI
+
+Cài Kiro CLI 3.x và đăng nhập bằng `kiro-cli login`. App tìm CLI trong `PATH` và thư mục cài mặc định trên Windows. Dùng `KIRO_CLI_PATH` để chỉ đường dẫn khác. `KIRO_CLI` từ bản demo cũ vẫn được hỗ trợ. Dừng phiên mô phỏng nếu đang chạy, rồi gửi một sự kiện thử trong chế độ Kiro trước khi kết nối Lark.
+
+```powershell
+python app.py --engine kiro
+```
+
+App dùng client ACP V3 để chạy `kiro-cli acp --agent-engine=v3`. Mỗi yêu cầu mở một phiên với profile `intake-dossier` trong thư mục tạm. Dashboard ghi một mốc khi ACP xác nhận phiên và profile. Profile phục vụ phân tích văn bản, với các công cụ và MCP tắt. App kiểm tra JSON, mã yêu cầu và quan hệ phụ thuộc giữa các đầu việc rồi kết thúc lượt xử lý bằng trang HTML. Bản đề xuất ghi rõ giả định và câu hỏi cần xác nhận. [Tài liệu Kiro ACP](https://kiro.dev/docs/cli/acp/)
+
+Nếu môi trường demo đã đặt `KIRO_API_KEY`, app dùng chế độ headless cho cách xác thực này. [Tài liệu xác thực Kiro headless](https://kiro.dev/docs/cli/headless/#authentication)
+
+Chạy `python -m unittest` trong thư mục demo để kiểm tra ACP và vòng hỏi đáp Lark với các sự kiện thử.
+
+## Chạy từ nhóm Lark
+
+1. Tạo custom app riêng cho demo trong [Lark Developer Console](https://open.larksuite.com/app). Bật Bot, cấp quyền nhận tin @mention trong nhóm và gửi tin dưới danh nghĩa bot. Chỉ chạy một consumer cho app demo.
+2. Cài SDK và sao chép cấu hình mẫu. Điền `LARK_APP_ID` và `LARK_APP_SECRET` vào `.env`. Giới hạn theo nhóm bằng `LARK_CHAT_ID` nếu cần. Dashboard hiển thị ID nhóm trong chi tiết sự kiện.
+
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   Copy-Item .env.example .env
+   ```
+
+3. Sau khi điền `.env`, kiểm tra cấu hình và khởi động [dashboard live](http://127.0.0.1:4319/).
+
+   ```powershell
+   .\.venv\Scripts\python.exe start_live.py --check
+   .\.venv\Scripts\python.exe start_live.py
+   ```
+
+4. Trong Lark Developer Console, chọn **Receive events through long connection** và thêm event `im.message.receive_v1` trong **Events & Callbacks**. Phát hành phiên bản của bot và thêm bot vào nhóm đã cấu hình. [Thiết lập nhận và gửi sự kiện Lark](https://open.larksuite.com/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide/event-subscriptions/faq)
+5. Trong nhóm, gửi `@TênBot /yeucau CLB cần một trang đăng ký lịch trực theo tuần...` để mở yêu cầu. Nêu đây là chức năng mới hay thay đổi chức năng hiện có và mô tả hiện trạng nếu liên quan.
+6. Trả lời các câu làm rõ trong thread và @mention bot. Sau các vòng hỏi, bot đưa nội dung hồ sơ để bạn xác nhận bằng `/chot <mã>`.
+7. Bot gửi các phương án từ ACE Assess vào thread. @mention bot và gửi `/chon <mã> A` (hoặc mã phương án bạn chọn) để lập kế hoạch. Bot trả tóm tắt và link HTML. Trả lời bằng nội dung bổ sung nếu cần điều chỉnh.
+
+### Các bước phân tích khi nhận từ Lark
+
+- **Đặc tả.** `specification-router` dùng căn cứ từ hội thoại để chọn Spec Kit cho phạm vi mới độc lập hoặc OpenSpec cho thay đổi trên chức năng có sẵn. Kiro nhận chỉ dẫn và mẫu gốc của nhánh đã chọn, được ghi nguồn trong [manifest](skill_sources/manifest.json).
+- **Làm rõ.** `grill-me` và `grilling` hướng dẫn hỏi theo vòng, kèm gợi ý. Lệnh xác nhận gắn với nội dung bot vừa gửi. Nếu người dùng bổ sung nội dung, app đánh giá lại yêu cầu.
+- **Ảnh hưởng và phương án.** Kiro chạy ECC Change Impact và AI4RE Change Impact Analysis trong hai phiên riêng trên cùng hồ sơ. ACE Assess đọc cả hai kết quả để đề xuất phương án. App lưu phương án và lệnh lựa chọn trong SQLite, nên người dùng có thể trả lời sau khi app khởi động lại. Phiên bản các tài liệu sử dụng nằm trong [manifest phân tích](skill_sources/readiness/manifest.json).
+- **Kế hoạch.** Kiro nhận phương án đã chọn và mẫu kế hoạch của nhánh đặc tả. Backend kiểm tra mã FR, mã T, độ phủ và thứ tự phụ thuộc trước khi lưu HTML. Hồ sơ ghi căn cứ chọn nhánh, báo cáo ảnh hưởng, phương án đã chọn và các điểm cần kiểm chứng.
+
+Profile Kiro của demo dùng dữ liệu Lark và kỹ năng phân tích ở chế độ chỉ đọc. Artifact của demo là hồ sơ HTML. Việc tạo artifact native, đối chiếu codebase và chạy validator Spec Kit/OpenSpec thuộc bước kiểm định ở dự án đích.
+
+### Link HTML trong Lark
+
+Bot kèm link HTML theo cổng dashboard đang chạy. Link local mở được trên máy chạy demo.
+
+Để người nhận mở hồ sơ từ máy khác, đặt `PUBLIC_BASE_URL` thành origin HTTPS mà họ truy cập được. Trỏ reverse proxy của origin đó tới `127.0.0.1:4318` rồi khởi động lại app. Cổng này phục vụ đường dẫn `/reports/<id>.html`. Dashboard live và API dùng cổng `4319` khi chạy `start_live.py`.
+
+Người có link có thể đọc hồ sơ demo. Dùng tin nhắn thử nếu phục vụ hồ sơ qua một địa chỉ công khai. Có thể tải file HTML để xem độc lập với app.
+
+## Vòng đời dữ liệu
+
+`start_live.py` lưu sự kiện, hội thoại và hàng đợi trong `.runtime/intake-live.sqlite3`. Chế độ mô phỏng dùng `.runtime/intake.sqlite3`. Event ID và message ID chống xử lý lại cùng một tin. App tiếp tục hỏi đáp sau khi khởi động lại với cùng database. Hồ sơ cập nhật vẫn dùng cùng đường dẫn HTML. Nếu app dừng khi đang gửi, dashboard ghi nhận kết quả chưa xác nhận để đối chiếu với thread Lark.
+
+Để chạy lại một yêu cầu đang ở trạng thái **Lỗi**, dừng demo rồi chạy `python start_live.py --retry <request-id>` trong môi trường đã cấu hình. Lượt phân tích bị gián đoạn được khôi phục khi khởi động lại bình thường.

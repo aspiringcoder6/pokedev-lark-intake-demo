@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Theo dõi yêu cầu · Intake Desk</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="/"><span class="brandmark" aria-hidden="true"></span>Intake Desk</a>
+      <span class="mode" id="mode"><i></i>Đang tải</span>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="page-heading">
+      <div><h1>Theo dõi yêu cầu</h1><p>Xem hết vòng đời của yêu cầu ở chỗ này</p></div>
+      <button type="button" class="primary" id="simulate"><span aria-hidden="true">＋</span> Gửi sự kiện thử</button>
+    </div>
+
+    <ol class="flow" aria-label="Luồng tiếp nhận">
+      <li><span class="node-icon inbound" aria-hidden="true">↘</span><div><strong>Lark</strong><small id="lark-state">Đang tải</small></div></li>
+      <li class="connector" aria-hidden="true">→</li>
+      <li><span class="node-icon processing" aria-hidden="true">›_</span><div><strong>Kiro CLI</strong><small id="engine-state">Đang tải</small></div></li>
+      <li class="connector" aria-hidden="true">→</li>
+      <li><span class="node-icon outbound" aria-hidden="true">↗</span><div><strong>Hồ sơ HTML</strong><small id="share-state">Đang tải</small></div></li>
+    </ol>
+
+    <dl class="stats" aria-label="Số lượng yêu cầu">
+      <div><dt>Đã tiếp nhận</dt><dd id="stat-total">0</dd></div>
+      <div><dt>Đang mở</dt><dd class="processing-text" id="stat-active">0</dd></div>
+      <div><dt>Có hồ sơ</dt><dd class="ready-text" id="stat-ready">0</dd></div>
+      <div><dt>Lỗi tạo hồ sơ</dt><dd id="stat-failed">0</dd></div>
+    </dl>
+
+    <p id="connection-error" class="error" role="status" hidden></p>
+    <div class="workspace">
+      <section class="panel requests" aria-labelledby="requests-title">
+        <header class="panel-heading"><h2 id="requests-title">Sự kiện yêu cầu</h2><code>im.message.receive_v1</code></header>
+        <div id="requests"><p class="empty-state">Đang tải sự kiện…</p></div>
+      </section>
+      <section class="panel detail" aria-labelledby="detail-title">
+        <header class="panel-heading"><h2 id="detail-title">Chi tiết yêu cầu</h2></header>
+        <div id="detail"><p class="empty-state">Chọn một sự kiện để xem chi tiết.</p></div>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="simulation-dialog" aria-labelledby="dialog-title">
+    <form id="simulation-form">
+      <header class="dialog-heading">
+        <div><h2 id="dialog-title">Gửi sự kiện thử</h2><p>App sẽ tiếp nhận nội dung như một tin nhắn yêu cầu từ Lark.</p></div>
+        <button type="button" class="close" id="close-dialog" aria-label="Đóng">×</button>
+      </header>
+      <div class="form-heading"><label for="message">Nội dung yêu cầu</label><button type="button" class="text-button" id="load-sample">Điền ví dụ</button></div>
+      <textarea id="message" name="message" required maxlength="4000" rows="7" placeholder="VD: CLB cần một trang đăng ký lịch trực theo tuần…"></textarea>
+      <p class="error" role="status" id="form-error" hidden></p>
+      <footer class="dialog-actions">
+        <button type="button" class="secondary" id="cancel-dialog">Hủy</button>
+        <button type="submit" class="primary" id="submit-request">Gửi yêu cầu <span aria-hidden="true">→</span></button>
+      </footer>
+    </form>
+  </dialog>
+</body>
+</html>

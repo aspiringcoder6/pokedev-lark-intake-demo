@@ -1,0 +1,322 @@
+"""Lark-to-Kiro requirement intake demo. Run with Python 3.12 or newer."""
+
+import argparse
+import json
+import os
+import re
+import socket
+import sqlite3
+from contextlib import closing
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Event, Thread
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from intake_workflow import IntakeQuestion, IntakeWorkflow
+from kiro_runner import find_executable
+from lark_transport import COMMAND, EVENT_TYPE, MAX_MESSAGE, LarkTransport, ReplyRejected, normalize
+from report import render_lark_summary, render_report
+from spec import SAMPLE, mock_spec, run_kiro, validate_clarifications, validate_spec
+from store import Store, lock_worker
+
+
+ROOT = Path(__file__).resolve().parent
+FILES = {
+    '/': ('index.html', 'text/html'),
+    '/app.css': ('app.css', 'text/css'),
+    '/dashboard.js': ('dashboard.js', 'text/javascript'),
+}
+REQUEST_ID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+
+
+def report_path(request_id):
+    return f'/reports/{request_id}.html'
+
+
+def load_env(path):
+    if path.is_file():
+        for line in path.read_text(encoding='utf-8-sig').splitlines():
+            key, separator, value = line.partition('=')
+            if separator and re.fullmatch(r'[A-Z_][A-Z0-9_]*', key.strip()):
+                value = value.strip()
+                if len(value) > 1 and value[0] in "\"'" and value[0] == value[-1]:
+                    value = value[1:-1]
+                if value:
+                    os.environ.setdefault(key.strip(), value)
+
+
+class Intake:
+    def __init__(self, store, engine, generate, lark=None, chat_id=None, public_base=None, dashboard_base=None,
+                 workflow=None):
+        self.store = store
+        self.engine = engine
+        self.generate = generate
+        self.lark = lark
+        self.chat_id = chat_id
+        self.public_base = public_base
+        self.dashboard_base = dashboard_base
+        self.workflow = workflow
+        self.wake = Event()
+
+    def record(self, payload, source, app_id, chat_id):
+        event = normalize(payload, app_id=app_id, chat_id=chat_id)
+        if not event:
+            return None
+        result = self.store.add(event, source, self.engine)
+        if result:
+            self.wake.set()
+        return result
+
+    def simulate(self, text):
+        key = uuid4().hex
+        payload = {
+            'header': {'event_type': EVENT_TYPE, 'app_id': 'cli_demo', 'event_id': f'evt_{key}'},
+            'event': {
+                'sender': {'sender_type': 'user'},
+                'message': {
+                    'chat_type': 'group', 'message_type': 'text', 'message_id': f'om_{key}',
+                    'chat_id': 'oc_demo', 'content': json.dumps({'text': f'@_user_1 {COMMAND} {text}'}),
+                },
+            },
+        }
+        request_id, _ = self.record(payload, 'simulation', 'cli_demo', 'oc_demo')
+        return request_id
+
+    def receive_lark(self, payload):
+        return self.record(payload, 'lark', self.lark.app_id, self.chat_id)
+
+    def analyze(self, job):
+        request_id = job['id']
+        interactive = job['source'] == 'lark'
+        review = None
+        try:
+            if self.engine == 'kiro':
+                def connected(_session_id):
+                    self.store.step(request_id, 'kiro_session', 'Đã mở phiên Kiro ACP với agent lập hồ sơ.')
+
+                if interactive and self.workflow:
+                    result = self.workflow(job, step=partial(self.store.step, request_id), on_session=connected)
+                    if isinstance(result, IntakeQuestion):
+                        self.store.ask(request_id, result.text, gate=result.gate)
+                        return
+                    draft, review = result
+                else:
+                    options = {'on_session': connected}
+                    if interactive:
+                        options['dialogue'] = job['dialogue']
+                    draft = self.generate(job['message'], **options)
+            else:
+                draft = self.generate(job['message'])
+            if interactive and isinstance(draft, dict) and 'clarifications' in draft:
+                questions = validate_clarifications(draft)
+                numbered = '\n'.join(f'{i}. {question}' for i, question in enumerate(questions, 1))
+                self.store.ask(request_id, f'Mình cần làm rõ thêm.\n\n{numbered}\n\n'
+                                            'Bạn @mention bot khi trả lời trong thread này.')
+                return
+            self.store.step(request_id, 'validating', 'Đang kiểm tra cấu trúc và đối chiếu yêu cầu với kế hoạch.')
+            spec = validate_spec(draft)
+            html = render_report(spec, job, self.engine, job['created'], review=review)
+            reply_text = render_lark_summary(spec, review=review) if interactive else None
+        except ValueError as error:
+            self.store.step(request_id, 'failed', str(error))
+            return
+        except Exception as error:
+            self.store.step(request_id, 'failed', f'Không thể tạo hồ sơ ({type(error).__name__}).')
+            return
+        self.store.publish(request_id, spec['title'], html, reply_text)
+
+    def reply(self, job):
+        sequence = job['sequence']
+        text = job['text']
+        report_base = self.public_base or self.dashboard_base
+        if job['kind'] == 'report' and report_base:
+            label = 'Hồ sơ HTML' if self.public_base else 'Hồ sơ HTML trên máy chạy dashboard'
+            text += f"\n\n{label}\n{report_base}{report_path(job['request_id'])}"
+        try:
+            reply_id, thread_id = self.lark.reply(job['message_id'], job['reply_key'], text)
+        except ReplyRejected as error:
+            self.store.finish_reply(sequence, 'reply_failed', str(error))
+        except Exception:
+            self.store.finish_reply(sequence, 'unconfirmed', 'Chưa xác nhận được kết quả gửi. Kiểm tra thread Lark.')
+        else:
+            self.store.finish_reply(sequence, 'sent', 'Lark đã xác nhận tin trả lời trong thread.', reply_id, thread_id)
+
+    def run(self):
+        while True:
+            try:
+                if self.lark:
+                    delivery = self.store.claim_reply(self.chat_id)
+                    if delivery:
+                        self.reply(delivery)
+                        continue
+                job = self.store.claim(self.engine, bool(self.lark), self.chat_id)
+                if job:
+                    self.analyze(job)
+                    continue
+            except sqlite3.Error as error:
+                print(f'Nhật ký yêu cầu: {type(error).__name__}', flush=True)
+            self.wake.wait(1)
+            self.wake.clear()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def __init__(self, *args, intake, reports_only=False, **kwargs):
+        self.intake = intake
+        self.reports_only = reports_only
+        super().__init__(*args, **kwargs)
+
+    def log_message(self, _format, *_args):
+        pass
+
+    def send(self, status, body, mime):
+        data = body.encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', mime + '; charset=utf-8')
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('X-Robots-Tag', 'noindex, nofollow')
+        self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(data)
+
+    def json(self, status, value):
+        self.send(status, json.dumps(value, ensure_ascii=False), 'application/json')
+
+    def local_host(self):
+        port = self.server.server_port
+        return self.headers.get('Host') in {f'127.0.0.1:{port}', f'localhost:{port}'}
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if not self.reports_only and not self.local_host():
+            return self.send(403, 'Dashboard chỉ nhận kết nối qua localhost.', 'text/plain')
+        report = re.fullmatch(f'/reports/({REQUEST_ID})\\.html', path)
+        store = self.intake.store
+        if report:
+            html = store.report(report[1])
+            return self.send(200 if html else 404, html or 'Hồ sơ chưa sẵn sàng.', 'text/html' if html else 'text/plain')
+        if self.reports_only:
+            return self.send(404, 'Không tìm thấy hồ sơ.', 'text/plain')
+        if path in FILES:
+            name, mime = FILES[path]
+            return self.send(200, (ROOT / 'web' / name).read_text(encoding='utf-8'), mime)
+        if path == '/api/requests':
+            counts, rows = store.overview()
+            return self.json(200, {'counts': counts, 'requests': rows, 'engine': self.intake.engine,
+                                   'lark': self.intake.lark.state if self.intake.lark else 'off',
+                                   'share': bool(self.intake.public_base)})
+        if path == '/api/sample':
+            return self.json(200, {'message': SAMPLE})
+        match = re.fullmatch(f'/api/requests/({REQUEST_ID})', path)
+        if match and (detail := store.detail(match[1])):
+            if detail.pop('has_report'):
+                detail['report'] = report_path(detail['id'])
+            return self.json(200, detail)
+        return self.send(404, 'Không tìm thấy yêu cầu.', 'text/plain')
+
+    do_HEAD = do_GET
+
+    def do_POST(self):
+        if self.reports_only or self.path != '/api/simulate':
+            return self.json(404, {'error': 'Không tìm thấy đường dẫn.'})
+        origin = self.headers.get('Origin')
+        if not self.local_host() or (origin and origin != f"http://{self.headers.get('Host')}"):
+            return self.json(403, {'error': 'Dashboard chỉ nhận yêu cầu cùng nguồn.'})
+        if self.headers.get_content_type() != 'application/json':
+            return self.json(415, {'error': 'Cần nội dung application/json.'})
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 32768:
+                return self.json(413, {'error': 'Kích thước sự kiện không hợp lệ.'})
+            body = json.loads(self.rfile.read(length))
+            text = body.get('message') if isinstance(body, dict) else None
+        except (ValueError, UnicodeError):
+            text = None
+        if not isinstance(text, str) or not 0 < len(text.strip()) <= MAX_MESSAGE:
+            return self.json(400, {'error': f'Nhập nội dung từ 1 đến {MAX_MESSAGE} ký tự.'})
+        try:
+            text.encode('utf-8')
+        except UnicodeEncodeError:
+            return self.json(400, {'error': 'Nội dung phải là văn bản Unicode hợp lệ.'})
+        request_id = self.intake.simulate(text.strip())
+        return self.json(202, {'id': request_id})
+
+
+class LocalServer(ThreadingHTTPServer):
+    def server_bind(self):
+        if os.name == 'nt':
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def main():
+    load_env(ROOT / '.env')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--engine', choices=('mock', 'kiro'), default='mock')
+    parser.add_argument('--lark', action='store_true', help='Listen for real Lark events')
+    parser.add_argument('--port', type=int, default=4317)
+    parser.add_argument('--report-port', type=int, default=4318)
+    parser.add_argument('--database', type=Path, default=ROOT / '.runtime' / 'intake.sqlite3')
+    args = parser.parse_args()
+
+    generate = mock_spec
+    if args.engine == 'kiro':
+        executable = find_executable()
+        if not executable:
+            parser.error('Chưa tìm thấy Kiro CLI. Cài CLI hoặc đặt KIRO_CLI_PATH thành đường dẫn đầy đủ.')
+        generate = partial(run_kiro, executable=executable, timeout=180)
+
+    lark = chat_id = public_base = None
+    if args.lark:
+        if args.engine != 'kiro':
+            parser.error('--lark cần --engine kiro.')
+        app_id, secret = os.getenv('LARK_APP_ID'), os.getenv('LARK_APP_SECRET')
+        chat_id = os.getenv('LARK_CHAT_ID') or None
+        if not (app_id and secret):
+            parser.error('Cần cấu hình LARK_APP_ID và LARK_APP_SECRET của bot demo.')
+        if chat_id and not chat_id.startswith('oc_'):
+            parser.error('LARK_CHAT_ID phải là ID nhóm Lark bắt đầu bằng oc_.')
+        try:
+            lark = LarkTransport(app_id, secret)
+        except ImportError:
+            parser.error('Cài SDK Lark bằng python -m pip install -r requirements.txt.')
+        public_base = os.getenv('PUBLIC_BASE_URL', '').strip().rstrip('/') or None
+        if public_base:
+            url = urlsplit(public_base)
+            if url.scheme != 'https' or not url.hostname or url.path or url.query or url.fragment or url.username:
+                parser.error('PUBLIC_BASE_URL phải là origin HTTPS, ví dụ https://reports.example.com.')
+
+    try:
+        worker_lock = lock_worker(args.database)
+    except sqlite3.OperationalError as error:
+        parser.error(f'Không mở được worker cho database: {error}.')
+    with closing(worker_lock):
+        store = Store(args.database)
+        workflow = IntakeWorkflow(executable) if lark else None
+        intake = Intake(store, args.engine, generate, lark=lark, chat_id=chat_id, public_base=public_base,
+                        workflow=workflow)
+        with LocalServer(('127.0.0.1', args.port), partial(Handler, intake=intake)) as dashboard:
+            intake.dashboard_base = f'http://127.0.0.1:{dashboard.server_port}'
+            if public_base:
+                reports = LocalServer(('127.0.0.1', args.report_port), partial(Handler, intake=intake, reports_only=True))
+                Thread(target=reports.serve_forever, daemon=True).start()
+                print(f'Report listener: http://127.0.0.1:{reports.server_port}', flush=True)
+            store.recover()
+            Thread(target=intake.run, name='intake-worker', daemon=True).start()
+            if lark:
+                Thread(target=lark.listen, args=(intake.receive_lark,), name='lark-websocket', daemon=True).start()
+            print(f'Dashboard: http://127.0.0.1:{dashboard.server_port}', flush=True)
+            try:
+                dashboard.serve_forever()
+            except KeyboardInterrupt:
+                pass
+
+
+if __name__ == '__main__':
+    main()

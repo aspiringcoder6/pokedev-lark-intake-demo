@@ -1,0 +1,23 @@
+{
+  "title": "Đăng ký lịch trực phòng sinh hoạt CLB",
+  "summary": "Một trang web nội bộ cho phép ban điều hành mở lịch trực theo tuần, thành viên chọn ca còn chỗ và ban điều hành theo dõi danh sách đăng ký. Quy tắc ưu tiên là giữ đúng sức chứa khi nhiều người đăng ký cùng lúc.",
+  "objectives": ["Giảm việc tổng hợp đăng ký thủ công qua nhóm chat.", "Đảm bảo số lượt đăng ký luôn nằm trong giới hạn của từng ca."],
+  "users": ["Ban điều hành CLB tạo ca và xem danh sách đăng ký.", "Thành viên CLB xem lịch theo tuần và đăng ký ca trực."],
+  "in_scope": ["Tạo ca theo tuần và đặt số lượng tối đa.", "Xem ca còn chỗ, tự đăng ký và xem danh sách người đã đăng ký theo ca."],
+  "out_of_scope": ["Đề xuất để ngoài MVP: nhắc lịch tự động, điểm danh và đổi ca giữa thành viên."],
+  "requirements": [
+    {"id": "FR-01", "title": "Tạo ca trực", "description": "Ban điều hành chọn thời gian và sức chứa để công bố ca trong lịch tuần.", "acceptance": ["Tạo ca có sức chứa 5 và thấy ca xuất hiện trong tuần đã chọn.", "Từ chối sức chứa nhỏ hơn 1 hoặc thời gian kết thúc không sau thời gian bắt đầu."]},
+    {"id": "FR-02", "title": "Xem và đăng ký ca", "description": "Thành viên xem số chỗ còn lại và gửi đăng ký cho một ca.", "acceptance": ["Khi còn một chỗ và hai thành viên đăng ký đồng thời, chỉ một đăng ký thành công.", "Khi ca đầy, thành viên nhận thông báo rõ lý do."]},
+    {"id": "FR-03", "title": "Xem danh sách theo ca", "description": "Ban điều hành mở một ca để xem các đăng ký thành công.", "acceptance": ["Danh sách hiển thị đúng thành viên của ca đang mở.", "Thành viên bình thường không truy cập được danh sách quản trị."]}
+  ],
+  "non_functional": ["Kiểm tra sức chứa trong cùng giao dịch với thao tác ghi đăng ký.", "Kiểm tra vai trò ở backend trước khi tạo ca hoặc xem danh sách."],
+  "assumptions": ["Đề xuất dùng tài khoản CLB hiện có để nhận diện thành viên nếu hệ thống này đã có.", "Đề xuất mỗi thành viên chỉ có một đăng ký cho cùng một ca."],
+  "questions": ["Thành viên được hủy đăng ký đến thời điểm nào?", "Có cho phép một người đăng ký hai ca trùng giờ không?", "CLB đang quản lý tài khoản thành viên ở đâu?"],
+  "risks": ["Kiểm tra chỗ trống chỉ ở giao diện có thể gây vượt sức chứa khi đăng ký đồng thời.", "Nếu chưa có hệ thống tài khoản CLB, cần xác nhận thêm phạm vi đăng nhập và phân quyền."],
+  "plan": [
+    {"id": "T-01", "title": "Chốt quy tắc ca và quyền truy cập", "description": "Xác nhận vai trò, tuần, múi giờ, lịch trùng và chính sách hủy với ban điều hành.", "deliverable": "Quy tắc nghiệp vụ và mô hình dữ liệu ca/đăng ký.", "depends_on": [], "requirements": ["FR-01", "FR-02", "FR-03"]},
+    {"id": "T-02", "title": "Xây dựng API lịch trực và đăng ký", "description": "Triển khai tạo ca, đọc ca theo tuần, đăng ký có kiểm tra sức chứa trong giao dịch và đọc danh sách theo vai trò.", "deliverable": "API và kiểm thử đăng ký đồng thời.", "depends_on": ["T-01"], "requirements": ["FR-01", "FR-02", "FR-03"]},
+    {"id": "T-03", "title": "Dựng màn hình thành viên và điều hành", "description": "Hiển thị lịch tuần, số chỗ còn lại, phản hồi đăng ký và danh sách theo từng ca.", "deliverable": "Bản web nội bộ có thể dùng thử với hai vai trò.", "depends_on": ["T-02"], "requirements": ["FR-01", "FR-02", "FR-03"]}
+  ],
+  "verification": ["Kiểm thử tiêu chí nghiệm thu của FR-01 đến FR-03 với một tài khoản thành viên và một tài khoản điều hành.", "Gửi hai đăng ký song song cho một chỗ còn lại và đối chiếu dữ liệu đã lưu."]
+}

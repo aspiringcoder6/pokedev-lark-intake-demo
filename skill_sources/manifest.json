@@ -1,0 +1,46 @@
+{
+  "spec-kit/specify.md": {
+    "path": "https://github.com/github/spec-kit/blob/main/templates/commands/specify.md",
+    "blob": "2dbad6d63db45d073c55b4831b7ebfb87c786697"
+  },
+  "spec-kit/clarify.md": {
+    "path": "https://github.com/github/spec-kit/blob/main/templates/commands/clarify.md",
+    "blob": "f48d8bd703d7eb3fe4eadf2d3d283ca508e6bb80"
+  },
+  "spec-kit/spec-template.md": {
+    "path": "https://github.com/github/spec-kit/blob/main/templates/spec-template.md",
+    "blob": "ceb28776215a098e977650ac090c785dcbf53651"
+  },
+  "spec-kit/LICENSE": {
+    "path": "https://github.com/github/spec-kit/blob/main/LICENSE",
+    "blob": "28a50fa22639e32febe14e4ffc7a732b0ba8c90a"
+  },
+  "spec-kit/plan.md": {
+    "path": "https://github.com/github/spec-kit/blob/main/templates/commands/plan.md",
+    "blob": "d559e517ae59bb3e664b59b528372444baac4626"
+  },
+  "spec-kit/plan-template.md": {
+    "path": "https://github.com/github/spec-kit/blob/main/templates/plan-template.md",
+    "blob": "36f2eab16880bac670fe43cbe7ef2b9bc8c3aa2f"
+  },
+  "openspec/explore.md": {
+    "path": "https://github.com/Fission-AI/OpenSpec/blob/main/skills/openspec-explore/SKILL.md",
+    "blob": "8eab6c892ac9edec1030bc065ea77d4e606c4796"
+  },
+  "openspec/LICENSE": {
+    "path": "https://github.com/Fission-AI/OpenSpec/blob/main/LICENSE",
+    "blob": "e1ae484c4b14624a2f25987236434960fa29feb1"
+  },
+  "openspec/spec.md": {
+    "path": "https://github.com/Fission-AI/OpenSpec/blob/main/schemas/spec-driven/templates/spec.md",
+    "blob": "da7475067438111106673b1ceca347fcade42d3e"
+  },
+  "openspec/design.md": {
+    "path": "https://github.com/Fission-AI/OpenSpec/blob/main/schemas/spec-driven/templates/design.md",
+    "blob": "dc6ca739e9d336a9c187d7ee773e53da48666175"
+  },
+  "openspec/tasks.md": {
+    "path": "https://github.com/Fission-AI/OpenSpec/blob/main/schemas/spec-driven/templates/tasks.md",
+    "blob": "148874e6fb6261a61b37706a020a6c90847f204e"
+  }
+}

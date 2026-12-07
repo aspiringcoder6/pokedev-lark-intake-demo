@@ -1,0 +1,91 @@
+{
+  "prompts": {
+    "specification-router": [
+      "specification-router/SKILL.md"
+    ],
+    "grill-me": [
+      "grill-me/SKILL.md"
+    ],
+    "grilling": [
+      "grilling/SKILL.md"
+    ],
+    "impact-code": [
+      "vendor/ecc/skills/change-impact/SKILL.md",
+      "vendor/ecc/skills/architecture-decision-records/SKILL.md",
+      "vendor/ecc/skills/contract-first/SKILL.md",
+      "vendor/ecc/skills/test-collaboration/SKILL.md",
+      "vendor/ecc/skills/module-regression/SKILL.md",
+      "host/PROJECT.md"
+    ],
+    "impact-requirements": [
+      "vendor/ai4re/skills/change-impact-analysis/SKILL.md",
+      "vendor/ai4re/skills/change-impact-analysis/references/checklists.md",
+      "vendor/ai4re/skills/change-impact-analysis/references/templates.md",
+      "host/PROJECT.md"
+    ],
+    "assessor": [
+      "vendor/ace/skills/assess/SKILL.md",
+      "vendor/ace/rules/backend.md",
+      "vendor/ace/rules/testing.md",
+      "host/PROJECT.md"
+    ]
+  },
+  "files": {
+    "specification-router/SKILL.md": {
+      "sha256": "6d5d5722e05d1c7219a05ee0aee88d2b30b1790e65d87e37be4c42d0ca6b4815"
+    },
+    "grill-me/SKILL.md": {
+      "sha256": "caaf8b8de1684f96e26b28f3c29189db5c89cce4b73e1c93d86164f66ef88637"
+    },
+    "grilling/SKILL.md": {
+      "sha256": "a146842ed93ca43d833550fa9adf02e58cb63c83fea9d4b4522995b82242d4e2"
+    },
+    "host/PROJECT.md": {
+      "sha256": "c16705c967bf9d013335696bae155d9d75471ddf3f4f3e805723a44d0afd84e9"
+    },
+    "vendor/ecc/skills/change-impact/SKILL.md": {
+      "sha256": "b8d8a11417af8b84e93983a8eb682e3b9a16d04f926778eb635c96e90019bf18",
+      "source": "https://github.com/affaan-m/ECC/blob/4adeee6732a12d1540f49a4d50a38ce8c97f9a53/skills/change-impact/SKILL.md"
+    },
+    "vendor/ecc/skills/architecture-decision-records/SKILL.md": {
+      "sha256": "263b20e81801aa5fa7e75eaec6c38345c0ac028ca0edbd67b1b9071c5fcbe11f",
+      "source": "https://github.com/affaan-m/ECC/blob/4adeee6732a12d1540f49a4d50a38ce8c97f9a53/skills/architecture-decision-records/SKILL.md"
+    },
+    "vendor/ecc/skills/contract-first/SKILL.md": {
+      "sha256": "3eaacf16a9bbd92888659e9c1e15b0fa4eb96a41c257dd9e08f2e63b824f0cea",
+      "source": "https://github.com/affaan-m/ECC/blob/4adeee6732a12d1540f49a4d50a38ce8c97f9a53/skills/contract-first/SKILL.md"
+    },
+    "vendor/ecc/skills/test-collaboration/SKILL.md": {
+      "sha256": "741138330940e2c9d3cc7bec9e671787f24a361ff89be44e09a56abc8e10dcfa",
+      "source": "https://github.com/affaan-m/ECC/blob/4adeee6732a12d1540f49a4d50a38ce8c97f9a53/skills/test-collaboration/SKILL.md"
+    },
+    "vendor/ecc/skills/module-regression/SKILL.md": {
+      "sha256": "5c3db104f8e4aec868d010fa9354ec64b4c138557a59d13d7355fc9eacdcc846",
+      "source": "https://github.com/affaan-m/ECC/blob/4adeee6732a12d1540f49a4d50a38ce8c97f9a53/skills/module-regression/SKILL.md"
+    },
+    "vendor/ai4re/skills/change-impact-analysis/SKILL.md": {
+      "sha256": "c401e4c5496a746b151700df5aa2b71ee6ed3de3b401aa2a39db971dce3c70c9",
+      "source": "https://github.com/chrsbrmr/ai4re-skill/blob/13dfed16e4eaea07a02ca7153b5bcc7c5f1e4949/skills/change-impact-analysis/SKILL.md"
+    },
+    "vendor/ai4re/skills/change-impact-analysis/references/checklists.md": {
+      "sha256": "02d03eb4ade2a4053137e4270e5afd20f93fa2ee77010971b8bad0d4f5be7fa2",
+      "source": "https://github.com/chrsbrmr/ai4re-skill/blob/13dfed16e4eaea07a02ca7153b5bcc7c5f1e4949/skills/change-impact-analysis/references/checklists.md"
+    },
+    "vendor/ai4re/skills/change-impact-analysis/references/templates.md": {
+      "sha256": "881e584c79e3cbbc55cec1be717f7a923f99090991f4ff391e743457dc689243",
+      "source": "https://github.com/chrsbrmr/ai4re-skill/blob/13dfed16e4eaea07a02ca7153b5bcc7c5f1e4949/skills/change-impact-analysis/references/templates.md"
+    },
+    "vendor/ace/skills/assess/SKILL.md": {
+      "sha256": "3f082952cd412e4db1ff8c4565ff867c9044fd0ebdb96fdad9e1c6285108f3d4",
+      "source": "https://github.com/wrburgess/ace/blob/ca7b1661622d0b045b46d8628937a2b155e1cf2a/skills/assess/SKILL.md"
+    },
+    "vendor/ace/rules/backend.md": {
+      "sha256": "04c1f3508eaad994939de0a33d34608a016f02c80fc34ebcdf820a166943721b",
+      "source": "https://github.com/wrburgess/ace/blob/ca7b1661622d0b045b46d8628937a2b155e1cf2a/rules/backend.md"
+    },
+    "vendor/ace/rules/testing.md": {
+      "sha256": "c65d5e7e72adf38c8a27a86b195af9da6f1790c4873f780c6d1c895d0668313f",
+      "source": "https://github.com/wrburgess/ace/blob/ca7b1661622d0b045b46d8628937a2b155e1cf2a/rules/testing.md"
+    }
+  }
+}

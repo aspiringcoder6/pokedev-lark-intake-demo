@@ -1,0 +1,331 @@
+import json
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from lark_transport import intake_control
+
+
+def now():
+    return datetime.now(UTC).isoformat(timespec='milliseconds')
+
+
+def lock_worker(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = sqlite3.connect(path.with_name(path.name + '-worker'), timeout=0)
+    try:
+        lock.execute('BEGIN EXCLUSIVE')
+    except sqlite3.Error:
+        lock.close()
+        raise
+    return lock
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self.connect()) as db:
+            db.executescript('''
+                PRAGMA journal_mode = WAL;
+                CREATE TABLE IF NOT EXISTS requests (
+                    id TEXT PRIMARY KEY, source TEXT NOT NULL, engine TEXT NOT NULL,
+                    event_id TEXT NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL,
+                    message TEXT NOT NULL, created TEXT NOT NULL, status TEXT NOT NULL,
+                    duplicates INTEGER NOT NULL DEFAULT 0, title TEXT, html TEXT,
+                    delivery TEXT, reply_message_id TEXT,
+                    UNIQUE (source, event_id), UNIQUE (source, message_id)
+                );
+                CREATE TABLE IF NOT EXISTS steps (
+                    sequence INTEGER PRIMARY KEY, request_id TEXT NOT NULL REFERENCES requests(id),
+                    stage TEXT NOT NULL, detail TEXT NOT NULL, time TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS request_steps ON steps(request_id, sequence);
+                CREATE TABLE IF NOT EXISTS lark_turns (
+                    sequence INTEGER PRIMARY KEY,
+                    request_id TEXT NOT NULL REFERENCES requests(id),
+                    kind TEXT NOT NULL, text TEXT NOT NULL, created TEXT NOT NULL,
+                    event_id TEXT UNIQUE, message_id TEXT UNIQUE, thread_id TEXT,
+                    delivery TEXT, reply_key TEXT UNIQUE
+                );
+                CREATE INDEX IF NOT EXISTS lark_request_turns ON lark_turns(request_id, sequence);
+                CREATE TABLE IF NOT EXISTS lark_skill_gates (
+                    sequence INTEGER PRIMARY KEY REFERENCES lark_turns(sequence),
+                    payload TEXT NOT NULL
+                );
+            ''')
+
+    def connect(self):
+        db = sqlite3.connect(self.path)
+        db.row_factory = sqlite3.Row
+        return db
+
+    @staticmethod
+    def log(db, request_id, stage, detail):
+        db.execute(
+            'INSERT INTO steps(request_id, stage, detail, time) VALUES (?, ?, ?, ?)',
+            (request_id, stage, detail, now()),
+        )
+
+    def add(self, event, source, engine):
+        request_id = str(uuid4())
+        with closing(self.connect()) as db, db:
+            if source == 'lark':
+                db.execute('BEGIN IMMEDIATE')
+                existing = db.execute('''
+                    SELECT id FROM requests WHERE source = 'lark'
+                        AND (event_id = :event_id OR message_id = :message_id)
+                    UNION ALL
+                    SELECT request_id FROM lark_turns WHERE kind = 'answer'
+                        AND (event_id = :event_id OR message_id = :message_id)
+                    LIMIT 1
+                ''', event).fetchone()
+                if existing:
+                    db.execute('UPDATE requests SET duplicates = duplicates + 1 WHERE id = ?', (existing[0],))
+                    return existing[0], True
+                if not event.get('starts_request', True):
+                    return self.add_answer(db, event, engine)
+
+            inserted = db.execute('''
+                INSERT INTO requests(id, source, engine, event_id, message_id, chat_id, message, created, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued') ON CONFLICT DO NOTHING
+            ''', (request_id, source, engine, event['event_id'], event['message_id'],
+                  event['chat_id'], event['message'], now())).rowcount
+            if not inserted:
+                row = db.execute('''
+                    SELECT id FROM requests WHERE source = ? AND (event_id = ? OR message_id = ?)
+                    ORDER BY (event_id = ?) DESC LIMIT 1
+                ''', (source, event['event_id'], event['message_id'], event['event_id'])).fetchone()
+                request_id = row['id']
+                db.execute('UPDATE requests SET duplicates = duplicates + 1 WHERE id = ?', (request_id,))
+                return request_id, True
+            if source == 'lark' and event.get('thread_id'):
+                db.execute('''
+                    INSERT INTO lark_turns(request_id, kind, text, created, thread_id)
+                    VALUES (?, 'root', '', ?, ?)
+                ''', (request_id, now(), event['thread_id']))
+            self.log(db, request_id, 'received', 'Đã lưu sự kiện im.message.receive_v1.')
+            self.log(db, request_id, 'queued', 'Yêu cầu đã vào hàng đợi xử lý.')
+            return request_id, False
+
+    def add_answer(self, db, event, engine):
+        # Native IDs bind a reply to one conversation in the same group.
+        matches = db.execute('''
+            SELECT r.id, r.status FROM requests r
+            WHERE r.source = 'lark' AND r.chat_id = :chat_id AND r.engine = :engine
+                AND (
+                    r.message_id IN (:parent_id, :root_id)
+                    OR r.reply_message_id IN (:parent_id, :root_id)
+                    OR EXISTS (
+                        SELECT 1 FROM lark_turns t WHERE t.request_id = r.id
+                            AND (t.message_id IN (:parent_id, :root_id) OR t.thread_id = :thread_id)
+                    )
+                )
+            LIMIT 2
+        ''', {
+            'chat_id': event['chat_id'], 'engine': engine,
+            'parent_id': event.get('parent_id'), 'root_id': event.get('root_id'), 'thread_id': event.get('thread_id'),
+        }).fetchall()
+        if len(matches) != 1:
+            return None
+        request_id, status = matches[0]
+        if intake_control(event['message']):
+            active_gate = db.execute('''
+                SELECT g.payload FROM lark_turns t
+                LEFT JOIN lark_skill_gates g ON t.sequence = g.sequence
+                WHERE t.request_id = ? AND t.kind IN ('question', 'report')
+                    AND t.delivery IN ('sending', 'sent', 'unconfirmed')
+                ORDER BY t.sequence DESC LIMIT 1
+            ''', (request_id,)).fetchone()
+            if (status != 'awaiting_answer' or not active_gate or not active_gate['payload']
+                    or json.loads(active_gate['payload'])['kind'] not in {'confirmation', 'choice'}):
+                return None
+        db.execute('''
+            INSERT INTO lark_turns(request_id, kind, text, created, event_id, message_id, thread_id)
+            VALUES (?, 'answer', ?, ?, ?, ?, ?)
+        ''', (request_id, event['message'], now(), event['event_id'], event['message_id'], event.get('thread_id')))
+        db.execute("UPDATE lark_turns SET delivery = 'superseded' WHERE request_id = ? AND delivery = 'pending'",
+                   (request_id,))
+        db.execute('''
+            UPDATE requests SET status = 'queued',
+                delivery = CASE WHEN delivery = 'pending' THEN 'superseded' ELSE delivery END
+            WHERE id = ?
+        ''', (request_id,))
+        self.log(db, request_id, 'answer_received', 'Đã lưu tin bổ sung trong thread Lark.')
+        self.log(db, request_id, 'queued', 'Đã xếp hàng lượt phân tích với thông tin bổ sung.')
+        return request_id, False
+
+    def claim(self, engine, live, chat_id):
+        with closing(self.connect()) as db, db:
+            row = db.execute('''
+                UPDATE requests SET status = 'analyzing' WHERE id = (
+                    SELECT id FROM requests WHERE status = 'queued' AND engine = ?
+                    AND (source = 'simulation' OR (? AND (? IS NULL OR chat_id = ?)))
+                    ORDER BY created, rowid LIMIT 1
+                ) RETURNING id, source, message, created
+            ''', (engine, live, chat_id, chat_id)).fetchone()
+            if not row:
+                return None
+            label = 'Kiro CLI đang phân tích tin nhắn.' if engine == 'kiro' else 'Đang chạy bộ tạo hồ sơ mẫu.'
+            self.log(db, row['id'], 'analyzing', label)
+            turns = db.execute('''
+                SELECT t.sequence, t.kind, t.text, g.payload FROM lark_turns t
+                LEFT JOIN lark_skill_gates g ON g.sequence = t.sequence
+                WHERE t.request_id = ? AND (t.kind = 'answer'
+                    OR (t.kind IN ('question', 'report') AND t.delivery IN ('sent', 'unconfirmed')))
+                ORDER BY t.sequence
+            ''', (row['id'],))
+            history = list(turns)
+            job = {**dict(row), 'dialogue': [{'kind': t['kind'], 'text': t['text']} for t in history]}
+            outgoing = next((turn for turn in reversed(history) if turn['kind'] != 'answer'), None)
+            if outgoing and outgoing['payload']:
+                job['skill_gate'] = json.loads(outgoing['payload'])
+                job['answers_since_gate'] = [
+                    turn['text'] for turn in history
+                    if turn['kind'] == 'answer' and turn['sequence'] > outgoing['sequence']
+                ]
+            return job
+
+    def step(self, request_id, stage, detail):
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            status = db.execute('SELECT status FROM requests WHERE id = ?', (request_id,)).fetchone()
+            if not status or status['status'] != 'analyzing':
+                return
+            self.log(db, request_id, stage, detail)
+            if stage == 'failed':
+                db.execute("UPDATE requests SET status = 'failed' WHERE id = ?", (request_id,))
+
+    @staticmethod
+    def queue_reply(db, request_id, kind, text, reply_key=None):
+        return db.execute('''
+            INSERT INTO lark_turns(request_id, kind, text, created, delivery, reply_key)
+            VALUES (?, ?, ?, ?, 'pending', ?)
+        ''', (request_id, kind, text, now(), reply_key or str(uuid4()))).lastrowid
+
+    def ask(self, request_id, text, *, gate=None):
+        with closing(self.connect()) as db, db:
+            updated = db.execute('''
+                UPDATE requests SET status = 'awaiting_answer' WHERE id = ? AND status = 'analyzing'
+            ''', (request_id,))
+            if updated.rowcount:
+                sequence = self.queue_reply(db, request_id, 'question', text)
+                if gate:
+                    db.execute('INSERT INTO lark_skill_gates(sequence, payload) VALUES (?, ?)',
+                               (sequence, json.dumps(gate, ensure_ascii=False)))
+                detail = {
+                    'confirmation': 'Đang chờ người dùng xác nhận nội dung hồ sơ.',
+                    'choice': 'Đang chờ người dùng chọn phương án để lập kế hoạch.',
+                }.get(gate['kind'] if gate else None, 'Kiro cần thông tin bổ sung để lập hồ sơ.')
+                self.log(db, request_id, 'awaiting_answer', detail)
+
+    def publish(self, request_id, title, html, reply_text=None):
+        delivery = 'pending' if reply_text is not None else 'skipped'
+        with closing(self.connect()) as db, db:
+            updated = db.execute('''
+                UPDATE requests SET status = 'ready', title = ?, html = ?, delivery = ? WHERE id = ?
+                    AND status = 'analyzing'
+            ''', (title, html, delivery, request_id))
+            if not updated.rowcount:
+                return
+            self.log(db, request_id, 'ready', 'Hồ sơ và kế hoạch đã có trang HTML.')
+            if reply_text is None:
+                self.log(db, request_id, 'skipped', 'Sự kiện mô phỏng. Link có sẵn trên dashboard.')
+            else:
+                self.queue_reply(db, request_id, 'report', reply_text)
+
+    def claim_reply(self, chat_id):
+        with closing(self.connect()) as db, db:
+            turn = db.execute('''
+                UPDATE lark_turns SET delivery = 'sending' WHERE sequence = (
+                    SELECT t.sequence FROM lark_turns t JOIN requests r ON r.id = t.request_id
+                    WHERE t.delivery = 'pending' AND r.source = 'lark' AND (? IS NULL OR r.chat_id = ?)
+                    ORDER BY t.sequence LIMIT 1
+                ) RETURNING sequence, request_id, kind, text, reply_key
+            ''', (chat_id, chat_id)).fetchone()
+            if not turn:
+                return None
+            request_id = turn['request_id']
+            root = db.execute('SELECT message_id FROM requests WHERE id = ?', (request_id,)).fetchone()
+            if turn['kind'] == 'report':
+                db.execute("UPDATE requests SET delivery = 'sending' WHERE id = ?", (request_id,))
+            self.log(db, request_id, 'sending', 'Đang gửi tin trả lời trong thread Lark.')
+            return {**dict(turn), 'message_id': root['message_id']}
+
+    def finish_reply(self, sequence, state, note, reply_id=None, thread_id=None):
+        with closing(self.connect()) as db, db:
+            turn = db.execute('''
+                UPDATE lark_turns SET delivery = ?, message_id = ?, thread_id = ?
+                WHERE sequence = ? AND delivery = 'sending' RETURNING request_id, kind
+            ''', (state, reply_id, thread_id, sequence)).fetchone()
+            if turn:
+                request_id = turn['request_id']
+                if turn['kind'] == 'report':
+                    db.execute('''
+                        UPDATE requests SET delivery = ?, reply_message_id = COALESCE(?, reply_message_id)
+                        WHERE id = ?
+                    ''', (state, reply_id, request_id))
+                self.log(db, request_id, state, note)
+
+    def recover(self):
+        with closing(self.connect()) as db, db:
+            resumed = db.execute('''
+                UPDATE requests SET status = 'queued'
+                WHERE status = 'analyzing' AND source = 'lark' RETURNING id
+            ''').fetchall()
+            for row in resumed:
+                self.log(db, row['id'], 'queued', 'Tiếp tục phân tích yêu cầu Lark sau khi khởi động lại.')
+            for row in db.execute("UPDATE requests SET status = 'failed' WHERE status = 'analyzing' RETURNING id"):
+                self.log(db, row['id'], 'failed', 'App dừng giữa lượt phân tích. Có thể gửi lại yêu cầu.')
+            interrupted = db.execute('''
+                UPDATE lark_turns SET delivery = 'unconfirmed' WHERE delivery = 'sending'
+                RETURNING request_id, kind
+            ''').fetchall()
+            for turn in interrupted:
+                if turn['kind'] == 'report':
+                    db.execute("UPDATE requests SET delivery = 'unconfirmed' WHERE id = ?", (turn['request_id'],))
+                self.log(db, turn['request_id'], 'unconfirmed', 'App dừng khi gửi tin. Kiểm tra thread Lark.')
+            for row in db.execute("UPDATE requests SET delivery = 'unconfirmed' WHERE delivery = 'sending' RETURNING id"):
+                self.log(db, row['id'], 'unconfirmed', 'App dừng khi gửi link. Kiểm tra tin trả lời trong Lark.')
+            # The previous schema kept pending report replies on the request.
+            pending_links = db.execute('''
+                SELECT r.id, r.title FROM requests r
+                WHERE r.source = 'lark' AND r.status = 'ready' AND r.delivery = 'pending'
+                    AND NOT EXISTS (SELECT 1 FROM lark_turns t WHERE t.request_id = r.id AND t.kind = 'report')
+            ''').fetchall()
+            for row in pending_links:
+                self.queue_reply(db, row['id'], 'report', f"Hồ sơ đã sẵn sàng. {row['title']}", reply_key=row['id'])
+
+    def overview(self):
+        with closing(self.connect()) as db:
+            counts = dict(db.execute('SELECT status, COUNT(*) FROM requests GROUP BY status'))
+            rows = db.execute('''
+                SELECT id, source, engine, status, created, COALESCE(title, SUBSTR(message, 1, 130)) AS title
+                FROM requests ORDER BY created DESC, rowid DESC LIMIT 50
+            ''')
+            return counts, [dict(row) for row in rows]
+
+    def detail(self, request_id):
+        with closing(self.connect()) as db:
+            row = db.execute('''
+                SELECT id, source, engine, event_id, message_id, chat_id, message, created, status,
+                       duplicates, title, delivery, reply_message_id, html IS NOT NULL AS has_report
+                FROM requests WHERE id = ?
+            ''', (request_id,)).fetchone()
+            if not row:
+                return None
+            steps = db.execute(
+                'SELECT stage, detail, time FROM steps WHERE request_id = ? ORDER BY sequence', (request_id,)
+            )
+            conversation = db.execute('''
+                SELECT kind, text, created, delivery FROM lark_turns WHERE request_id = ? AND kind != 'root'
+                ORDER BY sequence
+            ''', (request_id,))
+            return {**dict(row), 'steps': [dict(step) for step in steps],
+                    'conversation': [dict(turn) for turn in conversation]}
+
+    def report(self, request_id):
+        with closing(self.connect()) as db:
+            row = db.execute('SELECT html FROM requests WHERE id = ?', (request_id,)).fetchone()
+            return row['html'] if row else None
