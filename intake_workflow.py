@@ -1,7 +1,6 @@
 """Apply the PokeDev intake skills to a Lark request before drafting its plan."""
 
 import json
-import hashlib
 from contextvars import ContextVar
 from dataclasses import dataclass
 from textwrap import shorten
@@ -54,9 +53,6 @@ class IntakeWorkflow:
     def ask_model(self, task, context, schemas, on_session, *, skill_step, empty=(), validate=None):
         agent, instructions, _ = agent_for_steps(AGENT, skill_step)
         run = RUN.get()
-        cache_key = hashlib.sha256(json.dumps([task, instructions, context], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-        if run and cache_key in run['data'].get('cache', {}):
-            return run['data']['cache'][cache_key]
         if run and run.get('manager') and run['data'].get('repositories'):
             brief = context.get('brief') or run['data'].get('state', {}).get('brief', {})
             query = '\n'.join(filter(None, [run['request'], brief.get('title'), brief.get('summary'),
@@ -86,9 +82,6 @@ class IntakeWorkflow:
                 shape = next(schema for schema in schemas if schema.keys() == value.keys())
                 validate_shape(value, shape, label='đầu ra kỹ năng', optional=empty)
                 value = validate(value) if validate else value
-                if run:
-                    run['data'].setdefault('cache', {})[cache_key] = value
-                    run['save'](run['data'])
                 return value
             except ValueError as error:
                 if attempt == 2:
@@ -138,6 +131,11 @@ class IntakeWorkflow:
 
     def __call__(self, job, *, step, on_session, checkpoint=None, repositories=None):
         data = job.get('workflow') or {}
+        # Remove obsolete memoized model responses from checkpoints written by older versions.
+        if 'cache' in data:
+            data.pop('cache')
+            if checkpoint:
+                checkpoint(data)
         token = RUN.set({'data': data, 'save': checkpoint or (lambda _value: None), 'manager': repositories,
                          'request': job['message'], 'input_sequence': job.get('input_sequence', 0)})
         try:
