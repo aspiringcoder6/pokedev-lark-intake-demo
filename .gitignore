@@ -8,3 +8,4 @@ __pycache__/
 pokedev.env
 kiro_key.txt
 *.sqlite3*
+*.pem

@@ -9,12 +9,14 @@ const stages = {
   routing_spec: 'Chọn hướng đặc tả', reviewing_spec: 'Kiểm định yêu cầu',
   analyzing_impact: 'Đánh giá ảnh hưởng', assessing_options: 'Đề xuất phương án',
   planning: 'Lập kế hoạch',
+  syncing_main: 'Cập nhật main và CodeGraph', selecting_repos: 'Chọn repository', workspace_ready: 'Workspace sẵn sàng',
   awaiting_answer: 'Chờ trả lời', answer_received: 'Nhận tin bổ sung',
   ready: 'Xuất hồ sơ HTML', sending: 'Gửi qua Lark', sent: 'Đã gửi qua Lark',
   skipped: 'Link trên dashboard', failed: 'Lỗi tạo hồ sơ', reply_failed: 'Lỗi gửi tin',
   unconfirmed: 'Chưa xác nhận gửi tin', pending: 'Chờ gửi', superseded: 'Có thông tin mới',
 };
 const turnLabels = {
+  ack: 'Bot nhận yêu cầu',
   question: 'Bot hỏi', answer: 'Người dùng trả lời', report: 'Bot gửi hồ sơ', report_link: 'Bot gửi link HTML',
 };
 const larkStatus = {

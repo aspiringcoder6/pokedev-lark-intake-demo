@@ -4,6 +4,16 @@ Demo tiếp nhận yêu cầu từ một nhóm Lark. Bot làm rõ yêu cầu tro
 
 Repo đóng gói client Kiro ACP, giao diện và các mẫu phân tích dùng trong demo. Có thể chạy trực tiếp từ thư mục này.
 
+Các util mới cho GitHub và workspace nằm trong package `utils/`:
+
+```text
+utils/
+  github_auth.py      # GitHub App và token đọc/ghi
+  repo_workspace.py   # main dùng chung, CodeGraph và workspace thread
+```
+
+Chạy util bằng `python -m utils.<module>` từ thư mục dự án. Các module cũ giữ nguyên vị trí ở gốc dự án.
+
 ## Chạy thử trên máy
 
 Dùng Python 3.12 trở lên. Từ thư mục này, chạy:
@@ -73,7 +83,47 @@ Backend chọn skill **trước mỗi lần gọi**, nạp trực tiếp Markdow
 
 Mỗi lần khởi động `app.py` (kể cả qua `start_live.py`), app tự tạo hoặc cập nhật `.kiro/agents/intake-dossier.json` theo config mới nhất. App đồng bộ danh sách skill, bỏ các skill đã gỡ khỏi config và giữ các thiết lập profile khác. Không cần chạy lệnh cấu hình riêng. Profile local dùng được ở lần mở phiên Kiro tiếp theo. App tự sinh profile riêng trong workspace của từng hồ sơ với resources của đúng lượt gọi. Demo vẫn dùng skill để phân tích và trả JSON; việc cài skill không tự cài CLI Spec Kit/OpenSpec hoặc bật thực thi native, sửa code, hook hay subagent.
 
-Profile Kiro của demo dùng dữ liệu Lark và kỹ năng phân tích ở chế độ chỉ đọc. Artifact của demo là hồ sơ HTML. Việc tạo artifact native, đối chiếu codebase và chạy validator Spec Kit/OpenSpec thuộc bước kiểm định ở dự án đích.
+Profile Kiro của demo dùng dữ liệu Lark, kỹ năng phân tích và context code do backend truy vấn CodeGraph. Tool/MCP của agent vẫn tắt: backend gọi CLI CodeGraph tại workspace rồi đưa bằng chứng code vào prompt. Artifact của demo là hồ sơ HTML. Việc tạo artifact native và chạy validator Spec Kit/OpenSpec thuộc bước kiểm định ở dự án đích.
+
+### GitHub App và hai util token
+
+Đặt `GITHUB_APP_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_PRIVATE_KEY_PATH` trong `.env`. PEM phải nằm ngoài repository, ví dụ `%LOCALAPPDATA%\pokedev-lark-intake-demo\secrets\github-app.pem`. `.env` và `*.pem` được ignore. Với nhiều installation, đặt thêm `GITHUB_INSTALLATION_ID`; khi chỉ có một installation, backend tự tìm ID.
+
+`utils/github_auth.py` cung cấp `create_read_token(app)` và `create_write_token(app)`. Hai util yêu cầu subset `contents: read` hoặc `contents: write`; GitHub write bao gồm read. Token được cache trong bộ nhớ, cấp lại trước khi hết hạn. Luồng phân tích chỉ nhận token đọc qua biến môi trường `GITHUB_TOKEN` của tiến trình Kiro; PEM ở backend. Token không nằm trong prompt, URL Git, database hoặc manifest workspace.
+
+Có thể kiểm tra hai util bằng các lệnh dưới đây; mặc định chỉ in quyền và thời hạn, không in token:
+
+```powershell
+.\.venv\Scripts\python.exe -m utils.github_auth read
+.\.venv\Scripts\python.exe -m utils.github_auth write
+```
+
+Nếu cần xuất token để dùng riêng, thêm `--output .env.github-read` hoặc `--output .env.github-write`. Util chỉ tạo file mới và không ghi đè `.env` đang có.
+
+**Để sau:** giới hạn quyền token theo từng repository. Bản hiện tại chỉ giới hạn loại quyền; token vẫn có phạm vi repo của installation. `GITHUB_REPOSITORIES` bên dưới chọn repo được cache, không thu hẹp quyền token.
+
+### Main dùng chung, CodeGraph và workspace Lark
+
+Khi có cấu hình GitHub App và chạy Lark, backend bật luồng repository. Cài dependency Python và CodeGraph local:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm.cmd install --prefix .runtime/codegraph @colbymchenry/codegraph@1.6.7 --no-audit --no-fund
+```
+
+Mặc định app phát hiện repo có thể truy cập bằng installation. Có thể đặt `GITHUB_REPOSITORIES=owner/repo1,owner/repo2` để chọn các repo cần duy trì. Các repo dùng nhánh `main`; repo không có nhánh này sẽ báo lỗi. CodeGraph được tìm trong `PATH`, `CODEGRAPH_CLI_PATH` hoặc bản npm local ở trên.
+
+Luồng đầu thread: nhận `/yeucau` → nếu chưa có `thread_id`, gửi tin nhận yêu cầu để lấy ID → cập nhật các main và đồng bộ CodeGraph → Kiro chọn repo từ mô tả và bằng chứng graph → copy repo local và index sang workspace thread. Bản copy không clone/fetch từ remote. Mỗi repo main có khóa riêng để việc cập nhật, truy vấn graph và copy không chồng lên nhau. Backend truy vấn lại graph trong workspace theo nội dung yêu cầu/hồ sơ ở các bước phân tích.
+
+```text
+.runtime/repos/
+  main/<owner>/<repo>/                         # bản main theo dõi remote
+  threads/<chat_id>/<thread_id>/
+    workspace.json                            # repo đã chọn và commit đã copy
+    repos/<owner>/<repo>/                      # bản copy riêng, dùng lại ở các lượt sau
+```
+
+Có thể đổi thư mục gốc bằng `REPOSITORY_ROOT`. Main chỉ được cập nhật ở lần chuẩn bị đầu thread, không cập nhật lại vì mỗi lần @bot. Workspace giữ phiên bản đã copy; index được sao lưu qua SQLite backup, không copy thô database đang mở. Nếu cần chuẩn bị main/index trước khi nhận yêu cầu, chạy `python -m utils.repo_workspace` trong môi trường đã cấu hình.
 
 ### Link HTML trong Lark
 

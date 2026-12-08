@@ -18,6 +18,7 @@ from intake_workflow import IntakeQuestion, IntakeWorkflow
 from kiro_runner import KiroConversation, find_executable
 from lark_transport import COMMAND, EVENT_TYPE, MAX_MESSAGE, LarkTransport, ReplyRejected, normalize
 from report import render_lark_summary, render_report
+from utils.repo_workspace import RepoManager
 from spec import SAMPLE, mock_spec, run_kiro, validate_clarifications, validate_spec
 from skill_steps import configure_agent
 from store import Store, lock_worker
@@ -50,7 +51,7 @@ def load_env(path):
 
 class Intake:
     def __init__(self, store, engine, generate, lark=None, chat_id=None, public_base=None, dashboard_base=None,
-                 workflow=None):
+                 workflow=None, repositories=None):
         self.store = store
         self.engine = engine
         self.generate = generate
@@ -59,13 +60,14 @@ class Intake:
         self.public_base = public_base
         self.dashboard_base = dashboard_base
         self.workflow = workflow
+        self.repositories = repositories
         self.wake = Event()
 
     def record(self, payload, source, app_id, chat_id):
         event = normalize(payload, app_id=app_id, chat_id=chat_id)
         if not event:
             return None
-        result = self.store.add(event, source, self.engine)
+        result = self.store.add(event, source, self.engine, require_thread=bool(self.repositories))
         if result:
             self.wake.set()
         return result
@@ -98,13 +100,20 @@ class Intake:
                     self.store.step(request_id, 'kiro_session', 'Đã mở phiên Kiro ACP với agent lập hồ sơ.')
 
                 if interactive:
+                    workspace = self.store.path.with_name(self.store.path.name + '-kiro') / request_id
+                    if self.repositories:
+                        if not job.get('thread_id'):
+                            raise ValueError('Chưa nhận được thread_id từ Lark. Kiểm tra tin nhận yêu cầu trước khi thử lại.')
+                        workspace = self.repositories.workspace(job['chat_id'], job['thread_id'])
                     session = KiroConversation(
-                        self.store.path.with_name(self.store.path.name + '-kiro') / request_id,
+                        workspace,
                         job.get('kiro_session_id'), partial(self.store.save_kiro_session, request_id),
+                        self.repositories.read_token if self.repositories else None,
                     )
                 if interactive and self.workflow:
                     result = self.workflow(job, step=partial(self.store.step, request_id), on_session=session,
-                                           checkpoint=partial(self.store.checkpoint, request_id))
+                                           checkpoint=partial(self.store.checkpoint, request_id),
+                                           repositories=self.repositories)
                     if isinstance(result, IntakeQuestion):
                         self.store.ask(request_id, result.text, gate=result.gate)
                         return
@@ -317,8 +326,14 @@ def main():
     with closing(worker_lock):
         store = Store(args.database)
         workflow = IntakeWorkflow(executable) if lark else None
+        repositories = None
+        if lark and os.getenv('GITHUB_APP_PRIVATE_KEY_PATH'):
+            try:
+                repositories = RepoManager.from_env()
+            except ValueError as error:
+                parser.error(str(error))
         intake = Intake(store, args.engine, generate, lark=lark, chat_id=chat_id, public_base=public_base,
-                        workflow=workflow)
+                        workflow=workflow, repositories=repositories)
         with LocalServer(('127.0.0.1', args.port), partial(Handler, intake=intake)) as dashboard:
             intake.dashboard_base = f'http://127.0.0.1:{dashboard.server_port}'
             if public_base:

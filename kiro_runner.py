@@ -31,6 +31,7 @@ class KiroConversation:
     workspace: Path
     session_id: str | None
     save_session: Callable[[str], None]
+    read_token: Callable[[], str] | None = None
 
     def connected(self, session_id):
         if session_id != self.session_id:
@@ -40,7 +41,10 @@ class KiroConversation:
     __call__ = connected
 
     def options(self):
-        return {'workspace': self.workspace, 'session_id': self.session_id, 'on_session': self.connected}
+        options = {'workspace': self.workspace, 'session_id': self.session_id, 'on_session': self.connected}
+        if self.read_token:
+            options['github_token'] = self.read_token()
+        return options
 
 
 def find_executable():
@@ -167,9 +171,12 @@ def run_headless(prompt, cwd, agent, env, timeout, *, persistent=False, session_
     raise ValueError(f'Kiro CLI kết thúc với mã {returncode}. Kiểm tra phiên bản và đăng nhập.')
 
 
-def run_cli(prompt, *, agent, executable, timeout, on_session=None, workspace=None, session_id=None):
+def run_cli(prompt, *, agent, executable, timeout, on_session=None, workspace=None, session_id=None, github_token=None):
     env = {key: value for key, value in os.environ.items() if key.upper() in CLI_ENVIRONMENT and value}
     env.update(KIRO_CLI_PATH=str(Path(executable).resolve()), KIRO_TIMEOUT_SECONDS=str(timeout))
+    # Only explicitly minted read tokens are passed by the intake host; never inherit an ambient token or PEM.
+    if github_token:
+        env['GITHUB_TOKEN'] = github_token
     agent_name = agent['name']
 
     def run_in(cwd):

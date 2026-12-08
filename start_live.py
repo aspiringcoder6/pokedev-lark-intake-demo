@@ -49,6 +49,11 @@ def main():
         chat_id = os.getenv('LARK_CHAT_ID') or None
         if chat_id and not chat_id.startswith('oc_'):
             raise ValueError('LARK_CHAT_ID phải là ID nhóm Lark bắt đầu bằng oc_.')
+        if os.getenv('GITHUB_APP_PRIVATE_KEY_PATH'):
+            from utils.repo_workspace import RepoManager
+            from utils.github_auth import create_read_token
+            manager = RepoManager.from_env()
+            create_read_token(manager.github)
         if args.check:
             print('Đã tìm thấy Kiro CLI, SDK Lark và cấu hình bot.')
             return 0

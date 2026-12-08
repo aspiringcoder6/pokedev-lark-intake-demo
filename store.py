@@ -119,7 +119,7 @@ class Store:
             (request_id, stage, detail, now()),
         )
 
-    def add(self, event, source, engine):
+    def add(self, event, source, engine, *, require_thread=False):
         request_id = str(uuid4())
         with closing(self.connect()) as db, db:
             if source == 'lark':
@@ -164,6 +164,9 @@ class Store:
             self.log(db, request_id, 'received', 'Đã lưu sự kiện im.message.receive_v1.')
             if source == 'lark' and event.get('thread_id'):
                 self.bind_thread(db, request_id, event['thread_id'])
+            elif source == 'lark' and require_thread:
+                # Atomic with INSERT: no worker can claim before the thread-establishing ack is queued.
+                self.queue_reply(db, request_id, 'ack', 'Đã nhận yêu cầu. Mình sẽ xử lý hồ sơ trong thread này.')
             self.log(db, request_id, 'queued', 'Yêu cầu đã vào hàng đợi xử lý.')
             return request_id, False
 
@@ -214,7 +217,7 @@ class Store:
             INSERT INTO lark_turns(request_id, kind, text, created, event_id, message_id, thread_id)
             VALUES (?, 'answer', ?, ?, ?, ?, ?)
         ''', (request_id, event['message'], now(), event['event_id'], event['message_id'], event.get('thread_id')))
-        db.execute("UPDATE lark_turns SET delivery = 'superseded' WHERE request_id = ? AND delivery = 'pending'",
+        db.execute("UPDATE lark_turns SET delivery = 'superseded' WHERE request_id = ? AND delivery = 'pending' AND kind != 'ack'",
                    (request_id,))
         db.execute('''
             UPDATE requests SET status = 'queued',
