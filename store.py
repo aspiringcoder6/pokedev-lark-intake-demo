@@ -59,6 +59,53 @@ class Store:
                     session_id TEXT NOT NULL UNIQUE
                 );
             ''')
+            # Keep one canonical Lark thread per request, including across restarts.
+            with db:
+                columns = {row['name'] for row in db.execute('PRAGMA table_info(requests)')}
+                if 'thread_id' not in columns:
+                    db.execute('ALTER TABLE requests ADD COLUMN thread_id TEXT')
+                for name, definition in (
+                    ('in_flight', 'INTEGER NOT NULL DEFAULT 0'),
+                    ('processed_sequence', 'INTEGER NOT NULL DEFAULT 0'),
+                    ('claimed_sequence', 'INTEGER NOT NULL DEFAULT 0'),
+                    ('workflow_json', 'TEXT'),
+                ):
+                    if name not in columns:
+                        db.execute(f'ALTER TABLE requests ADD COLUMN {name} {definition}')
+                if 'processed_sequence' not in columns:
+                    # Everything before a previously delivered gate/report was already incorporated.
+                    db.execute('''
+                        UPDATE requests SET processed_sequence = COALESCE((
+                            SELECT MAX(sequence) FROM lark_turns t WHERE t.request_id = requests.id
+                            AND kind IN ('question', 'report') AND delivery IN ('sent', 'unconfirmed')
+                        ), 0)
+                    ''')
+                db.execute('''
+                    CREATE UNIQUE INDEX IF NOT EXISTS lark_thread_request
+                    ON requests(chat_id, thread_id) WHERE source = 'lark' AND thread_id IS NOT NULL
+                ''')
+                # Backfill only unambiguous legacy associations; never guess an owner.
+                db.execute('''
+                    WITH candidates AS (
+                        SELECT r.id, r.chat_id, MIN(t.thread_id) AS thread_id
+                        FROM requests r JOIN lark_turns t ON t.request_id = r.id
+                        WHERE r.source = 'lark' AND t.thread_id IS NOT NULL
+                        GROUP BY r.id HAVING COUNT(DISTINCT t.thread_id) = 1
+                    )
+                    UPDATE requests SET thread_id = (
+                        SELECT c.thread_id FROM candidates c WHERE c.id = requests.id
+                    ) WHERE source = 'lark' AND thread_id IS NULL AND id IN (
+                        SELECT c.id FROM candidates c WHERE NOT EXISTS (
+                            SELECT 1 FROM requests other JOIN lark_turns t ON t.request_id = other.id
+                            WHERE other.source = 'lark' AND other.chat_id = c.chat_id
+                                AND other.id != c.id AND t.thread_id = c.thread_id
+                        ) AND NOT EXISTS (
+                            SELECT 1 FROM requests other WHERE other.source = 'lark'
+                                AND other.chat_id = c.chat_id AND other.thread_id = c.thread_id
+                                AND other.id != c.id
+                        )
+                    )
+                ''')
 
     def connect(self):
         db = sqlite3.connect(self.path)
@@ -90,6 +137,16 @@ class Store:
                     return existing[0], True
                 if not event.get('starts_request', True):
                     return self.add_answer(db, event, engine)
+                if any(event.get(key) and event[key] != event['message_id'] for key in ('parent_id', 'root_id')):
+                    # /yeucau opens a request only as a new group message.
+                    # It must never create another dossier inside an existing thread.
+                    return None
+                if event.get('thread_id') and db.execute('''
+                    SELECT 1 FROM requests r WHERE r.source = 'lark' AND r.chat_id = ?
+                        AND (r.thread_id = ? OR EXISTS (SELECT 1 FROM lark_turns t
+                             WHERE t.request_id = r.id AND t.thread_id = ?)) LIMIT 1
+                ''', (event['chat_id'], event['thread_id'], event['thread_id'])).fetchone():
+                    return None
 
             inserted = db.execute('''
                 INSERT INTO requests(id, source, engine, event_id, message_id, chat_id, message, created, status)
@@ -104,12 +161,9 @@ class Store:
                 request_id = row['id']
                 db.execute('UPDATE requests SET duplicates = duplicates + 1 WHERE id = ?', (request_id,))
                 return request_id, True
-            if source == 'lark' and event.get('thread_id'):
-                db.execute('''
-                    INSERT INTO lark_turns(request_id, kind, text, created, thread_id)
-                    VALUES (?, 'root', '', ?, ?)
-                ''', (request_id, now(), event['thread_id']))
             self.log(db, request_id, 'received', 'Đã lưu sự kiện im.message.receive_v1.')
+            if source == 'lark' and event.get('thread_id'):
+                self.bind_thread(db, request_id, event['thread_id'])
             self.log(db, request_id, 'queued', 'Yêu cầu đã vào hàng đợi xử lý.')
             return request_id, False
 
@@ -121,6 +175,7 @@ class Store:
                 AND (
                     r.message_id IN (:parent_id, :root_id)
                     OR r.reply_message_id IN (:parent_id, :root_id)
+                    OR r.thread_id = :thread_id
                     OR EXISTS (
                         SELECT 1 FROM lark_turns t WHERE t.request_id = r.id
                             AND (t.message_id IN (:parent_id, :root_id) OR t.thread_id = :thread_id)
@@ -137,7 +192,7 @@ class Store:
         request_id, status = matches[0]
         if intake_control(event['message']):
             active_gate = db.execute('''
-                SELECT g.payload FROM lark_turns t
+                SELECT g.payload, t.message_id FROM lark_turns t
                 LEFT JOIN lark_skill_gates g ON t.sequence = g.sequence
                 WHERE t.request_id = ? AND t.kind IN ('question', 'report')
                     AND t.delivery IN ('sending', 'sent', 'unconfirmed')
@@ -146,6 +201,15 @@ class Store:
             if (status != 'awaiting_answer' or not active_gate or not active_gate['payload']
                     or json.loads(active_gate['payload'])['kind'] not in {'confirmation', 'choice'}):
                 return None
+            parent = event.get('parent_id')
+            if parent and parent != active_gate['message_id'] and db.execute('''
+                SELECT 1 FROM lark_turns WHERE request_id = ? AND message_id = ?
+                    AND kind IN ('question', 'report') LIMIT 1
+            ''', (request_id, parent)).fetchone():
+                # A reply to an old bot gate cannot approve the currently displayed gate.
+                return None
+        if not self.bind_thread(db, request_id, event.get('thread_id')):
+            return None
         db.execute('''
             INSERT INTO lark_turns(request_id, kind, text, created, event_id, message_id, thread_id)
             VALUES (?, 'answer', ?, ?, ?, ?, ?)
@@ -161,14 +225,40 @@ class Store:
         self.log(db, request_id, 'queued', 'Đã xếp hàng lượt phân tích với thông tin bổ sung.')
         return request_id, False
 
+    @staticmethod
+    def bind_thread(db, request_id, thread_id):
+        if not thread_id:
+            return True
+        request = db.execute('SELECT chat_id, thread_id FROM requests WHERE id = ?', (request_id,)).fetchone()
+        if request['thread_id']:
+            return request['thread_id'] == thread_id
+        if db.execute('''
+            SELECT 1 FROM lark_turns WHERE request_id = ? AND thread_id IS NOT NULL AND thread_id != ? LIMIT 1
+        ''', (request_id, thread_id)).fetchone():
+            return False
+        # Legacy turns also count: an ambiguous old thread cannot be reassigned.
+        conflict = db.execute('''
+            SELECT 1 FROM requests r WHERE r.source = 'lark' AND r.chat_id = ? AND r.id != ?
+                AND (r.thread_id = ? OR EXISTS (
+                    SELECT 1 FROM lark_turns t WHERE t.request_id = r.id AND t.thread_id = ?
+                )) LIMIT 1
+        ''', (request['chat_id'], request_id, thread_id, thread_id)).fetchone()
+        if conflict:
+            return False
+        db.execute('UPDATE requests SET thread_id = ? WHERE id = ?', (thread_id, request_id))
+        return True
+
     def claim(self, engine, live, chat_id):
         with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
             row = db.execute('''
-                UPDATE requests SET status = 'analyzing' WHERE id = (
-                    SELECT id FROM requests WHERE status = 'queued' AND engine = ?
+                UPDATE requests SET status = 'analyzing', in_flight = 1 WHERE id = (
+                    SELECT id FROM requests r WHERE status = 'queued' AND in_flight = 0 AND engine = ?
                     AND (source = 'simulation' OR (? AND (? IS NULL OR chat_id = ?)))
+                    AND NOT EXISTS (SELECT 1 FROM lark_turns t WHERE t.request_id = r.id
+                                    AND t.delivery IN ('pending', 'sending'))
                     ORDER BY created, rowid LIMIT 1
-                ) RETURNING id, source, message, created
+                ) RETURNING id, source, message, created, chat_id, thread_id, workflow_json, processed_sequence
             ''', (engine, live, chat_id, chat_id)).fetchone()
             if not row:
                 return None
@@ -183,6 +273,12 @@ class Store:
             ''', (row['id'],))
             history = list(turns)
             job = {**dict(row), 'dialogue': [{'kind': t['kind'], 'text': t['text']} for t in history]}
+            claimed = max((t['sequence'] for t in history if t['kind'] == 'answer'), default=0)
+            db.execute('UPDATE requests SET claimed_sequence = ? WHERE id = ?', (claimed, row['id']))
+            job['workflow'] = json.loads(row['workflow_json']) if row['workflow_json'] else {}
+            consumed = max(row['processed_sequence'], job['workflow'].get('input_sequence', 0))
+            job['new_answers'] = [t['text'] for t in history if t['kind'] == 'answer' and t['sequence'] > consumed]
+            job['input_sequence'] = claimed
             session = db.execute('SELECT session_id FROM kiro_sessions WHERE request_id = ?', (row['id'],)).fetchone()
             job['kiro_session_id'] = session['session_id'] if session else None
             outgoing = next((turn for turn in reversed(history) if turn['kind'] != 'answer'), None)
@@ -192,7 +288,34 @@ class Store:
                     turn['text'] for turn in history
                     if turn['kind'] == 'answer' and turn['sequence'] > outgoing['sequence']
                 ]
+            elif outgoing and outgoing['kind'] == 'report' and not job['workflow']:
+                # Legacy completed dossiers kept their brief in the preceding choice gate.
+                previous = next((turn for turn in reversed(history) if turn['payload']), None)
+                if previous:
+                    legacy = json.loads(previous['payload']).get('state')
+                    if legacy and legacy.get('brief') and legacy.get('routing'):
+                        job['workflow'] = {'phase': 'ready', 'state': legacy | {'previous_report': outgoing['text']},
+                                           'input_sequence': row['processed_sequence']}
             return job
+
+    def checkpoint(self, request_id, state):
+        with closing(self.connect()) as db, db:
+            db.execute('UPDATE requests SET workflow_json = ? WHERE id = ? AND in_flight = 1',
+                       (json.dumps(state, ensure_ascii=False), request_id))
+
+    @staticmethod
+    def newer_answers(db, request_id):
+        return db.execute('''
+            SELECT 1 FROM lark_turns t JOIN requests r ON r.id = t.request_id
+            WHERE r.id = ? AND t.kind = 'answer' AND t.sequence > r.claimed_sequence LIMIT 1
+        ''', (request_id,)).fetchone() is not None
+
+    def release(self, request_id):
+        with closing(self.connect()) as db, db:
+            # An input received during analysis cannot make the same thread claimable until release.
+            db.execute('''
+                UPDATE requests SET in_flight = 0 WHERE id = ?
+            ''', (request_id,))
 
     def save_kiro_session(self, request_id, session_id):
         with closing(self.connect()) as db, db:
@@ -205,8 +328,8 @@ class Store:
     def step(self, request_id, stage, detail):
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            status = db.execute('SELECT status FROM requests WHERE id = ?', (request_id,)).fetchone()
-            if not status or status['status'] != 'analyzing':
+            status = db.execute('SELECT status, in_flight FROM requests WHERE id = ?', (request_id,)).fetchone()
+            if not status or not (status['status'] == 'analyzing' or status['in_flight']):
                 return
             self.log(db, request_id, stage, detail)
             if stage == 'failed':
@@ -221,8 +344,14 @@ class Store:
 
     def ask(self, request_id, text, *, gate=None):
         with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if self.newer_answers(db, request_id):
+                db.execute("UPDATE requests SET status = 'queued', processed_sequence = claimed_sequence WHERE id = ?",
+                           (request_id,))
+                return
             updated = db.execute('''
-                UPDATE requests SET status = 'awaiting_answer' WHERE id = ? AND status = 'analyzing'
+                UPDATE requests SET status = 'awaiting_answer', processed_sequence = claimed_sequence
+                WHERE id = ? AND status = 'analyzing'
             ''', (request_id,))
             if updated.rowcount:
                 sequence = self.queue_reply(db, request_id, 'question', text)
@@ -238,8 +367,14 @@ class Store:
     def publish(self, request_id, title, html, reply_text=None):
         delivery = 'pending' if reply_text is not None else 'skipped'
         with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if self.newer_answers(db, request_id):
+                db.execute("UPDATE requests SET status = 'queued', processed_sequence = claimed_sequence WHERE id = ?",
+                           (request_id,))
+                return
             updated = db.execute('''
-                UPDATE requests SET status = 'ready', title = ?, html = ?, delivery = ? WHERE id = ?
+                UPDATE requests SET status = 'ready', title = ?, html = ?, delivery = ?,
+                    processed_sequence = claimed_sequence WHERE id = ?
                     AND status = 'analyzing'
             ''', (title, html, delivery, request_id))
             if not updated.rowcount:
@@ -256,6 +391,9 @@ class Store:
                 UPDATE lark_turns SET delivery = 'sending' WHERE sequence = (
                     SELECT t.sequence FROM lark_turns t JOIN requests r ON r.id = t.request_id
                     WHERE t.delivery = 'pending' AND r.source = 'lark' AND (? IS NULL OR r.chat_id = ?)
+                    AND r.in_flight = 0 AND NOT EXISTS (
+                        SELECT 1 FROM lark_turns other WHERE other.request_id = t.request_id AND other.delivery = 'sending'
+                    )
                     ORDER BY t.sequence LIMIT 1
                 ) RETURNING sequence, request_id, kind, text, reply_key
             ''', (chat_id, chat_id)).fetchone()
@@ -270,6 +408,13 @@ class Store:
 
     def finish_reply(self, sequence, state, note, reply_id=None, thread_id=None):
         with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            pending = db.execute('''
+                SELECT request_id FROM lark_turns WHERE sequence = ? AND delivery = 'sending'
+            ''', (sequence,)).fetchone()
+            if pending and not self.bind_thread(db, pending['request_id'], thread_id):
+                state, thread_id = 'unconfirmed', None
+                note = 'Thread Lark không khớp hồ sơ hoặc đã thuộc yêu cầu khác. Cần kiểm tra tin đã gửi.'
             turn = db.execute('''
                 UPDATE lark_turns SET delivery = ?, message_id = ?, thread_id = ?
                 WHERE sequence = ? AND delivery = 'sending' RETURNING request_id, kind
@@ -311,6 +456,7 @@ class Store:
             ''').fetchall()
             for row in pending_links:
                 self.queue_reply(db, row['id'], 'report', f"Hồ sơ đã sẵn sàng. {row['title']}", reply_key=row['id'])
+            db.execute('UPDATE requests SET in_flight = 0')
 
     def overview(self):
         with closing(self.connect()) as db:
@@ -325,7 +471,7 @@ class Store:
         with closing(self.connect()) as db:
             row = db.execute('''
                 SELECT id, source, engine, event_id, message_id, chat_id, message, created, status,
-                       duplicates, title, delivery, reply_message_id, html IS NOT NULL AS has_report
+                       duplicates, title, delivery, reply_message_id, thread_id, html IS NOT NULL AS has_report
                 FROM requests WHERE id = ?
             ''', (request_id,)).fetchone()
             if not row:

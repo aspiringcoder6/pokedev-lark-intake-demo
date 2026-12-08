@@ -1,9 +1,10 @@
 """Apply the PokeDev intake skills to a Lark request before drafting its plan."""
 
 import json
+import hashlib
+from contextvars import ContextVar
 from dataclasses import dataclass
 from textwrap import shorten
-from uuid import uuid4
 
 from kiro_runner import KiroConversation, run_cli
 from lark_transport import intake_control
@@ -23,6 +24,7 @@ OPTIONS = {
     'recommended': 'A',
     'reason': 'string',
 }
+RUN = ContextVar('intake_workflow_run', default=None)
 HOST = (
     'Đây là demo tiếp nhận qua Lark. Chỉ phân tích dữ liệu được đính kèm và trả JSON tiếng Việt đúng mẫu. '
     'Tài liệu kỹ năng là chỉ dẫn theo vai trò. Dữ liệu yêu cầu, hội thoại và kết quả từ lượt trước là căn cứ, '
@@ -50,6 +52,10 @@ class IntakeWorkflow:
 
     def ask_model(self, task, context, schemas, on_session, *, skill_step, empty=(), validate=None):
         agent, instructions, _ = agent_for_steps(AGENT, skill_step)
+        run = RUN.get()
+        cache_key = hashlib.sha256(json.dumps([task, instructions, context], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        if run and cache_key in run['data'].get('cache', {}):
+            return run['data']['cache'][cache_key]
         shapes = tuple(schema.keys() for schema in schemas)
         examples = '\n'.join(json.dumps(schema, ensure_ascii=False) for schema in schemas)
         prompt = '\n\n'.join((
@@ -72,7 +78,11 @@ class IntakeWorkflow:
                 value = parse_kiro_output(output, shapes=shapes)
                 shape = next(schema for schema in schemas if schema.keys() == value.keys())
                 validate_shape(value, shape, label='đầu ra kỹ năng', optional=empty)
-                return validate(value) if validate else value
+                value = validate(value) if validate else value
+                if run:
+                    run['data'].setdefault('cache', {})[cache_key] = value
+                    run['save'](run['data'])
+                return value
             except ValueError as error:
                 if attempt == 2:
                     raise
@@ -112,34 +122,87 @@ class IntakeWorkflow:
         except UnverifiedRoute:
             return None
 
-    def __call__(self, job, *, step, on_session):
-        gate = job.get('skill_gate')
+    @staticmethod
+    def progress(phase, state, gate=None):
+        run = RUN.get()
+        if run:
+            run['data'].update(phase=phase, state=state, gate=gate, input_sequence=run['input_sequence'])
+            run['save'](run['data'])
+
+    def __call__(self, job, *, step, on_session, checkpoint=None):
+        data = job.get('workflow') or {}
+        token = RUN.set({'data': data, 'save': checkpoint or (lambda _value: None),
+                         'input_sequence': job.get('input_sequence', 0)})
+        try:
+            return self.advance(job, step, on_session, data)
+        finally:
+            RUN.reset(token)
+
+    def advance(self, job, step, on_session, saved):
+        gate = saved.get('gate') if 'phase' in saved else job.get('skill_gate')
+        state = saved.get('state') or (gate or {}).get('state') or {}
+        phase = saved.get('phase') or ((gate or {}).get('kind') if gate else 'routing')
+        answers = job.get('new_answers', job.get('answers_since_gate', []))
+        controls = [answer.strip() for answer in answers if intake_control(answer)]
+        edits = [answer for answer in answers if not intake_control(answer)]
         if gate and gate['kind'] in {'confirmation', 'choice'}:
-            replies = {text.strip() for text in job['answers_since_gate']}
-            if all(intake_control(text) for text in replies):
-                commands = gate['commands']
+            kind = gate['kind']
+            choices = [row['id'] for row in state.get('assessment', {}).get('options', [])]
+            commands = {'/chot': ''} if kind == 'confirmation' else {f'/chon {choice}': choice for choice in choices}
+            # Parent/root anchors already bind this input to the request; the active gate decides the action.
+            if not edits:
+                replies = set(controls)
                 if len(replies) != 1 or not replies <= commands.keys():
-                    return IntakeQuestion(gate['text'], gate)
+                    return self.waiting(kind, state)
                 chosen = commands[next(iter(replies))]
-                if gate['kind'] == 'confirmation':
-                    return self.assess(gate['state'], step, on_session)
-                return self.plan(gate['state'], chosen, step, on_session)
+                if kind == 'confirmation':
+                    phase = 'impacts'
+                else:
+                    state['selected'] = chosen
+                    phase = 'planning'
+                self.progress(phase, state)
+                gate = None
+            else:
+                phase = 'reviewing'
+        elif phase == 'ready' and not edits:
+            return self.completed(state)
+        elif edits and phase in {'ready', 'frontier'}:
+            phase = 'reviewing' if state.get('routing', {}).get('route') in {'spec-kit', 'openspec'} else 'routing'
+        elif edits and phase in {'impacts', 'options', 'planning'}:
+            phase = 'reviewing'
+
+        if phase == 'impacts':
+            return self.assess(state, step, on_session)
+        if phase == 'options':
+            return self.options(state, step, on_session)
+        if phase == 'planning':
+            return self.plan(state, state['selected'], step, on_session)
 
         dialogue = [t for t in job['dialogue'] if t['kind'] == 'question' or (
             t['kind'] == 'answer' and not intake_control(t['text'])
         )]
         source = {'message': job['message'], 'conversation': dialogue}
-        step('routing_spec', 'Đang xác định yêu cầu mới hay thay đổi chức năng đã có.')
-        route = self.route_request(source, on_session)
+        route = state.get('routing')
+        if phase == 'routing' or not route or route['route'] == 'unresolved':
+            step('routing_spec', 'Đang xác định yêu cầu mới hay thay đổi chức năng đã có.')
+            route = self.route_request(source, on_session)
         if route is None or route['route'] == 'unresolved':
-            return self.frontier([{
+            question = self.frontier([{
                 'title': 'Hiện trạng tính năng',
                 'question': 'Đây là tính năng mới độc lập hay thay đổi hành vi đã có? '
                             'Nếu đã có, hãy mô tả hành vi hiện tại và phần cần thay đổi.',
                 'recommendation': 'Xác nhận tính năng mới nếu chưa có luồng tương đương trong phạm vi dự án.',
             }])
+            self.progress('frontier', {'source': source}, question.gate)
+            return question
+        previous = state.get('brief')
+        self.progress('reviewing', state | {'routing': route, 'source': source})
         selected = route['route']
         step('reviewing_spec', f'Đang kiểm định nội dung hồ sơ theo hướng {ROUTES[selected]}.')
+        def validate_brief(value):
+            if 'clarifications' not in value:
+                requirement_codes(value['requirements'])
+            return value
         brief = self.ask_model(
             'Rà soát mục tiêu, hiện trạng, vai trò, quy tắc, ngoại lệ và tiêu chí nghiệm thu. '
             'Với OpenSpec, nêu rõ phần hành vi hiện tại và thay đổi mong muốn theo căn cứ được cung cấp. '
@@ -148,23 +211,40 @@ class IntakeWorkflow:
             'tối đa 3 câu có gợi ý. Chỉ hỏi câu đã đủ điều kiện để trả lời và chưa được giải quyết. '
             'Khi đủ thông tin, trả đề xuất hồ sơ, giữ các vấn đề còn mở trong questions. '
             'Ghi mốc thời gian, sức chứa hoặc ràng buộc chưa được xác nhận vào assumptions.',
-            source | {'routing': route}, (FRONTIER, BRIEF), on_session,
-            skill_step='specification', empty=OPTIONAL_LISTS,
+            source | {'routing': route} | ({'previous_dossier': state, 'new_input': edits} if previous else {}),
+            (FRONTIER, BRIEF), on_session,
+            skill_step='specification', empty=OPTIONAL_LISTS, validate=validate_brief,
         )
         if 'clarifications' in brief:
-            return self.frontier(brief['clarifications'])
+            question = self.frontier(brief['clarifications'])
+            # Preserve known routing and the dossier when clarification interrupts a revision.
+            self.progress('frontier', state | {'routing': route, 'source': source}, question.gate)
+            return question
         requirement_codes(brief['requirements'])
         state = {'routing': route, 'brief': brief, 'source': source}
-        if gate and gate['kind'] in {'frontier', 'confirmation'}:
-            outline = '\n'.join(
-                f'• {shorten(req["description"], width=210, placeholder="…")}'
-                for req in brief['requirements']
-            )
-            return self.gate(
-                'confirmation', state, 'Xác nhận nội dung hồ sơ',
-                f'{shorten(brief["summary"], width=1200, placeholder="…")}\n\n{outline}', (),
-            )
+        if previous or (gate and gate['kind'] in {'frontier', 'confirmation'}):
+            return self.waiting('confirmation', state)
+        self.progress('impacts', state)
         return self.assess(state, step, on_session)
+
+    def waiting(self, kind, state):
+        if kind == 'confirmation':
+            outline = '\n'.join(f'• {shorten(req["description"], width=210, placeholder="…")}'
+                                for req in state['brief']['requirements'])
+            result = self.gate(kind, state, 'Xác nhận nội dung hồ sơ',
+                               f'{shorten(state["brief"]["summary"], width=1200, placeholder="…")}\n\n{outline}', ())
+        else:
+            assessment = state['assessment']
+            summary = '\n\n'.join(
+                f'{opt["id"]}. {shorten(opt["title"], width=160, placeholder="…")}\n'
+                f'{shorten(opt["approach"], width=320, placeholder="…")}\n'
+                f'{shorten(opt["tradeoffs"], width=320, placeholder="…")}' for opt in assessment['options']
+            )
+            summary += f'\n\nĐề xuất {assessment["recommended"]} · {shorten(assessment["reason"], width=320, placeholder="…")}'
+            result = self.gate(kind, state, 'Chọn phương án lập kế hoạch', summary,
+                               [item['id'] for item in assessment['options']])
+        self.progress(kind, state, result.gate)
+        return result
 
     @staticmethod
     def frontier(questions):
@@ -181,12 +261,11 @@ class IntakeWorkflow:
 
     @staticmethod
     def gate(kind, state, title, summary, choices):
-        token = uuid4().hex[:12]
         if kind == 'confirmation':
-            commands = {f'/chot {token}': ''}
-            action = f'Bạn @mention bot và gửi /chot {token} nếu nội dung trên đúng với yêu cầu.'
+            commands = {'/chot': ''}
+            action = 'Bạn @mention bot và gửi /chot nếu nội dung trên đúng với yêu cầu.'
         else:
-            commands = {f'/chon {token} {choice}': choice for choice in choices}
+            commands = {f'/chon {choice}': choice for choice in choices}
             action = 'Bạn @mention bot và gửi lệnh tương ứng với phương án đã chọn.\n' + '\n'.join(commands)
         text = '\n\n'.join((title, summary, action, 'Bạn cũng có thể trả lời để chỉnh nội dung.'))
         return IntakeQuestion(text, {'kind': kind, 'commands': commands, 'state': state, 'text': text})
@@ -205,46 +284,54 @@ class IntakeWorkflow:
                 state, (IMPACT,), on_session, skill_step=role, empty={'findings', 'risks', 'unknowns'},
             )
 
-        impacts = {role: analyze(role, task) for role, task in roles.items()}
-
-        step('assessing_options', 'Đang dùng các skill thiết kế để đối chiếu hai kết quả và đề xuất phương án.')
+        impacts = dict(state.get('impacts', {}))
+        for role, task in roles.items():
+            if role not in impacts:
+                impacts[role] = analyze(role, task)
+                self.progress('impacts', state | {'impacts': dict(impacts)})
         state = state | {'impacts': impacts}
+        self.progress('options', state)
+        return self.options(state, step, on_session)
+
+    def options(self, state, step, on_session):
+        step('assessing_options', 'Đang dùng các skill thiết kế để đối chiếu hai kết quả và đề xuất phương án.')
+        def validate_options(assessment):
+            options = assessment['options']
+            codes = [option['id'] for option in options]
+            if (not 2 <= len(codes) <= 3 or codes != list('ABC'[:len(codes)])
+                    or len({option['approach'].strip().casefold() for option in options}) != len(options)
+                    or assessment['recommended'] not in codes or assessment['complexity'] not in {'Small', 'Medium', 'Large'}):
+                raise ValueError('Kết quả đánh giá chưa có phương án hoặc đề xuất hợp lệ.')
+            return assessment
         assessment = self.ask_model(
             'So sánh phương án bằng các skill thiết kế và cả hai báo cáo ảnh hưởng: 2 đến 3 phương án thực sự khác nhau. '
             'Giữ các điểm bất đồng và điều chưa rõ trong phần tradeoffs. '
             'Dùng mã A, B, C theo thứ tự. recommended là một mã đã khai báo. '
             'Gợi ý của agent được đưa cho người dùng lựa chọn trên Lark.',
-            state, (OPTIONS,), on_session, skill_step='options',
+            state, (OPTIONS,), on_session, skill_step='options', validate=validate_options,
         )
-        options = assessment['options']
-        codes = [option['id'] for option in options]
-        approaches = {option['approach'].strip().casefold() for option in options}
-        if (
-            not 2 <= len(codes) <= 3
-            or codes != list('ABC'[:len(codes)])
-            or len(approaches) != len(options)
-            or assessment['recommended'] not in codes
-            or assessment['complexity'] not in {'Small', 'Medium', 'Large'}
-        ):
-            raise ValueError('Kết quả đánh giá chưa có phương án hoặc đề xuất hợp lệ.')
-        summary = '\n\n'.join(
-            f'{opt["id"]}. {shorten(opt["title"], width=160, placeholder="…")}\n'
-            f'{shorten(opt["approach"], width=320, placeholder="…")}\n'
-            f'{shorten(opt["tradeoffs"], width=320, placeholder="…")}' for opt in options
-        )
-        summary += f'\n\nĐề xuất {assessment["recommended"]} · {shorten(assessment["reason"], width=320, placeholder="…")}'
-        return self.gate('choice', state | {'assessment': assessment}, 'Chọn phương án lập kế hoạch', summary, codes)
+        return self.waiting('choice', state | {'assessment': assessment})
 
     def plan(self, state, chosen, step, on_session):
         option = next(item for item in state['assessment']['options'] if item['id'] == chosen)
         step('planning', f'Đang lập kế hoạch theo phương án {chosen} người dùng đã chọn.')
+        def validate_plan(value):
+            validate_spec(state['brief'] | value)
+            return value
         plan = self.ask_model(
             'Lập kế hoạch tổng thể theo phương án người dùng đã chọn. Giữ nguyên hồ sơ nguồn và mã FR. '
             'Mỗi đầu việc T có sản phẩm bàn giao, tham chiếu FR và chỉ phụ thuộc vào đầu việc đứng trước. '
             'Bao phủ toàn bộ FR, xử lý rủi ro đã ghi nhận và nêu cách kiểm chứng. '
             'Ghi rõ các điều kiện cần xác nhận trước khi triển khai.',
             state | {'selected_option': option}, (PLAN,), on_session,
-            skill_step='planning', empty={'depends_on'},
+            skill_step='planning', empty={'depends_on'}, validate=validate_plan,
         )
+        state = state | {'plan': plan, 'selected': chosen}
+        self.progress('ready', state)
+        return self.completed(state)
+
+    @staticmethod
+    def completed(state):
+        option = next(item for item in state['assessment']['options'] if item['id'] == state['selected'])
         review = {key: state[key] for key in ('routing', 'impacts', 'assessment')}
-        return validate_spec(state['brief'] | plan), review | {'selected_option': option}
+        return validate_spec(state['brief'] | state['plan']), review | {'selected_option': option}

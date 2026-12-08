@@ -103,7 +103,8 @@ class Intake:
                         job.get('kiro_session_id'), partial(self.store.save_kiro_session, request_id),
                     )
                 if interactive and self.workflow:
-                    result = self.workflow(job, step=partial(self.store.step, request_id), on_session=session)
+                    result = self.workflow(job, step=partial(self.store.step, request_id), on_session=session,
+                                           checkpoint=partial(self.store.checkpoint, request_id))
                     if isinstance(result, IntakeQuestion):
                         self.store.ask(request_id, result.text, gate=result.gate)
                         return
@@ -131,7 +132,10 @@ class Intake:
         except Exception as error:
             self.store.step(request_id, 'failed', f'Không thể tạo hồ sơ ({type(error).__name__}).')
             return
-        self.store.publish(request_id, spec['title'], html, reply_text)
+        else:
+            self.store.publish(request_id, spec['title'], html, reply_text)
+        finally:
+            self.store.release(request_id)
 
     def reply(self, job):
         sequence = job['sequence']

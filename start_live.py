@@ -24,7 +24,7 @@ def requeue_failed(request_id, chat_id):
     with closing(lock_worker(DATABASE)), closing(Store(DATABASE).connect()) as db, db:
         row = db.execute('''
             SELECT status FROM requests WHERE id = ? AND source = 'lark' AND engine = 'kiro'
-            AND (? IS NULL OR chat_id = ?) AND html IS NULL
+            AND (? IS NULL OR chat_id = ?)
         ''', (request_id, chat_id, chat_id)).fetchone()
         if not row or row['status'] not in {'failed', 'queued'}:
             raise ValueError('Yêu cầu chưa ở trạng thái có thể chạy lại trong nhóm Lark đã cấu hình.')

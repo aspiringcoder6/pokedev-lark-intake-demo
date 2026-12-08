@@ -48,8 +48,10 @@ Chạy `python -m unittest` trong thư mục demo để kiểm tra ACP và vòng
 
 4. Trong Lark Developer Console, chọn **Receive events through long connection** và thêm event `im.message.receive_v1` trong **Events & Callbacks**. Phát hành phiên bản của bot và thêm bot vào nhóm đã cấu hình. [Thiết lập nhận và gửi sự kiện Lark](https://open.larksuite.com/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide/event-subscriptions/faq)
 5. Trong nhóm, gửi `@TênBot /yeucau CLB cần một trang đăng ký lịch trực theo tuần...` để mở yêu cầu. Nêu đây là chức năng mới hay thay đổi chức năng hiện có và mô tả hiện trạng nếu liên quan.
-6. Trả lời các câu làm rõ trong thread và @mention bot. Sau các vòng hỏi, bot đưa nội dung hồ sơ để bạn xác nhận bằng `/chot <mã>`.
-7. Bot gửi các phương án thiết kế vào thread. @mention bot và gửi `/chon <mã> A` (hoặc mã phương án bạn chọn) để lập kế hoạch. Bot trả tóm tắt và link HTML. Trả lời bằng nội dung bổ sung nếu cần điều chỉnh.
+6. Trả lời các câu làm rõ trong thread và @mention bot. Sau các vòng hỏi, bot đưa nội dung hồ sơ để bạn xác nhận bằng `/chot`. Nếu tin đầu đã đủ thông tin, workflow hiện tại chuyển thẳng sang phân tích và phương án.
+7. Bot gửi các phương án thiết kế vào thread. @mention bot và gửi `/chon A` (hoặc B/C trong danh sách hiện tại) để lập kế hoạch. Bot trả tóm tắt và link HTML. Trả lời bằng nội dung bổ sung nếu cần điều chỉnh.
+
+Mỗi yêu cầu chỉ thuộc một thread Lark, mỗi thread chỉ có một hồ sơ. Gửi `/yeucau` bằng tin mới ngoài thread để mở yêu cầu; lệnh này bên trong thread bị bỏ qua. Các tin bổ sung, `/chot` và `/chon` chỉ xử lý cho hồ sơ gắn với thread đó. App lưu liên kết theo nhóm và thread trong SQLite, giữ nguyên sau khi khởi động lại và bỏ qua tin có ID mâu thuẫn giữa các hồ sơ. Nội dung bổ sung vẫn được xem là điều chỉnh hồ sơ hiện tại; app không tự tách yêu cầu mới bằng AI.
 
 ### Các bước phân tích khi nhận từ Lark
 
@@ -84,5 +86,7 @@ Người có link có thể đọc hồ sơ demo. Dùng tin nhắn thử nếu p
 ## Vòng đời dữ liệu
 
 `start_live.py` lưu sự kiện, hội thoại và hàng đợi trong `.runtime/intake-live.sqlite3`. Chế độ mô phỏng dùng `.runtime/intake.sqlite3`. Event ID và message ID chống xử lý lại cùng một tin. App tiếp tục hỏi đáp sau khi khởi động lại với cùng database. Hồ sơ cập nhật vẫn dùng cùng đường dẫn HTML. Nếu app dừng khi đang gửi, dashboard ghi nhận kết quả chưa xác nhận để đối chiếu với thread Lark.
+
+Schema vẫn có 5 bảng: `requests`, `steps`, `lark_turns`, `lark_skill_gates`, `kiro_sessions`. `requests.workflow_json` lưu bước và kết quả để tiếp tục, mốc input đã dùng và cache kết quả model hợp lệ. `processed_sequence`, `claimed_sequence` và `in_flight` quản lý tin chờ và lượt đang chạy. Các đầu vào giữ nguyên: mở yêu cầu, trả lời câu hỏi, `/chot`, `/chon A`, chỉnh nội dung tại điểm chờ hoặc sau báo cáo. Chỉnh hồ sơ sử dụng nội dung đã có và nhánh đã chọn để rà lại hồ sơ; kết quả phân tích/phương án/kế hoạch sau đó được tạo lại từ hồ sơ đã xác nhận. Không thêm luồng chat hoặc lệnh hỏi tiến độ.
 
 Để chạy lại một yêu cầu đang ở trạng thái **Lỗi**, dừng demo rồi chạy `python start_live.py --retry <request-id>` trong môi trường đã cấu hình. Lượt phân tích bị gián đoạn được khôi phục khi khởi động lại bình thường.
