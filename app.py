@@ -273,7 +273,10 @@ def main():
     parser.add_argument('--port', type=int, default=4317)
     parser.add_argument('--report-port', type=int, default=4318)
     parser.add_argument('--database', type=Path, default=ROOT / '.runtime' / 'intake.sqlite3')
+    parser.add_argument('--workers', type=int, default=int(os.getenv('INTAKE_WORKERS', '4')))
     args = parser.parse_args()
+    if not 1 <= args.workers <= 32:
+        parser.error('--workers phải từ 1 đến 32.')
 
     try:
         configure_agent()
@@ -323,7 +326,8 @@ def main():
                 Thread(target=reports.serve_forever, daemon=True).start()
                 print(f'Report listener: http://127.0.0.1:{reports.server_port}', flush=True)
             store.recover()
-            Thread(target=intake.run, name='intake-worker', daemon=True).start()
+            for number in range(args.workers):
+                Thread(target=intake.run, name=f'intake-worker-{number + 1}', daemon=True).start()
             if lark:
                 Thread(target=lark.listen, args=(intake.receive_lark,), name='lark-websocket', daemon=True).start()
             print(f'Dashboard: http://127.0.0.1:{dashboard.server_port}', flush=True)

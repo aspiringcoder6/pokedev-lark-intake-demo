@@ -87,6 +87,8 @@ Người có link có thể đọc hồ sơ demo. Dùng tin nhắn thử nếu p
 
 `start_live.py` lưu sự kiện, hội thoại và hàng đợi trong `.runtime/intake-live.sqlite3`. Chế độ mô phỏng dùng `.runtime/intake.sqlite3`. Event ID và message ID chống xử lý lại cùng một tin. App tiếp tục hỏi đáp sau khi khởi động lại với cùng database. Hồ sơ cập nhật vẫn dùng cùng đường dẫn HTML. Nếu app dừng khi đang gửi, dashboard ghi nhận kết quả chưa xác nhận để đối chiếu với thread Lark.
 
+Mặc định có 4 worker (`INTAKE_WORKERS` hoặc `app.py --workers`). Các thread khác nhau được xử lý đồng thời; mỗi hồ sơ/thread chỉ có một lượt đang chạy. Tin đến giữa lượt được lưu chờ, không mở thêm lượt Kiro chạy chồng. Tin nhận yêu cầu, câu hỏi và kết quả được gửi tuần tự trong cùng thread.
+
 Schema vẫn có 5 bảng: `requests`, `steps`, `lark_turns`, `lark_skill_gates`, `kiro_sessions`. `requests.workflow_json` lưu bước và kết quả để tiếp tục, mốc input đã dùng và cache kết quả model hợp lệ. `processed_sequence`, `claimed_sequence` và `in_flight` quản lý tin chờ và lượt đang chạy. Các đầu vào giữ nguyên: mở yêu cầu, trả lời câu hỏi, `/chot`, `/chon A`, chỉnh nội dung tại điểm chờ hoặc sau báo cáo. Chỉnh hồ sơ sử dụng nội dung đã có và nhánh đã chọn để rà lại hồ sơ; kết quả phân tích/phương án/kế hoạch sau đó được tạo lại từ hồ sơ đã xác nhận. Không thêm luồng chat hoặc lệnh hỏi tiến độ.
 
 Để chạy lại một yêu cầu đang ở trạng thái **Lỗi**, dừng demo rồi chạy `python start_live.py --retry <request-id>` trong môi trường đã cấu hình. Lượt phân tích bị gián đoạn được khôi phục khi khởi động lại bình thường.
