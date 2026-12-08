@@ -49,14 +49,27 @@ Chạy `python -m unittest` trong thư mục demo để kiểm tra ACP và vòng
 4. Trong Lark Developer Console, chọn **Receive events through long connection** và thêm event `im.message.receive_v1` trong **Events & Callbacks**. Phát hành phiên bản của bot và thêm bot vào nhóm đã cấu hình. [Thiết lập nhận và gửi sự kiện Lark](https://open.larksuite.com/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide/event-subscriptions/faq)
 5. Trong nhóm, gửi `@TênBot /yeucau CLB cần một trang đăng ký lịch trực theo tuần...` để mở yêu cầu. Nêu đây là chức năng mới hay thay đổi chức năng hiện có và mô tả hiện trạng nếu liên quan.
 6. Trả lời các câu làm rõ trong thread và @mention bot. Sau các vòng hỏi, bot đưa nội dung hồ sơ để bạn xác nhận bằng `/chot <mã>`.
-7. Bot gửi các phương án từ ACE Assess vào thread. @mention bot và gửi `/chon <mã> A` (hoặc mã phương án bạn chọn) để lập kế hoạch. Bot trả tóm tắt và link HTML. Trả lời bằng nội dung bổ sung nếu cần điều chỉnh.
+7. Bot gửi các phương án thiết kế vào thread. @mention bot và gửi `/chon <mã> A` (hoặc mã phương án bạn chọn) để lập kế hoạch. Bot trả tóm tắt và link HTML. Trả lời bằng nội dung bổ sung nếu cần điều chỉnh.
 
 ### Các bước phân tích khi nhận từ Lark
 
-- **Đặc tả.** `specification-router` dùng căn cứ từ hội thoại để chọn Spec Kit cho phạm vi mới độc lập hoặc OpenSpec cho thay đổi trên chức năng có sẵn. Kiro nhận chỉ dẫn và mẫu gốc của nhánh đã chọn, được ghi nguồn trong [manifest](skill_sources/manifest.json).
-- **Làm rõ.** `grill-me` và `grilling` hướng dẫn hỏi theo vòng, kèm gợi ý. Lệnh xác nhận gắn với nội dung bot vừa gửi. Nếu người dùng bổ sung nội dung, app đánh giá lại yêu cầu.
-- **Ảnh hưởng và phương án.** Kiro chạy ECC Change Impact và AI4RE Change Impact Analysis lần lượt trong phiên của hồ sơ. ACE Assess đọc cả hai kết quả để đề xuất phương án. App lưu phương án và lệnh lựa chọn trong SQLite, nên người dùng có thể trả lời sau khi app khởi động lại. Phiên bản các tài liệu sử dụng nằm trong [manifest phân tích](skill_sources/readiness/manifest.json).
-- **Kế hoạch.** Kiro nhận phương án đã chọn và mẫu kế hoạch của nhánh đặc tả. Backend kiểm tra mã FR, mã T, độ phủ và thứ tự phụ thuộc trước khi lưu HTML. Hồ sơ ghi căn cứ chọn nhánh, báo cáo ảnh hưởng, phương án đã chọn và các điểm cần kiểm chứng.
+- **Đặc tả.** Backend cung cấp skill của cả Spec Kit và OpenSpec, yêu cầu Kiro chọn nhánh theo căn cứ hội thoại: Spec Kit cho phạm vi mới độc lập, OpenSpec cho thay đổi hệ thống hiện có. Danh sách skill theo bước nằm trong [skill-steps.json](skill-steps.json).
+- **Làm rõ.** `grill-me` chuyển tiếp sang dependency `grilling`; backend đưa cả hai vào prompt cùng các skill nghiệp vụ và điều tra lỗi. Lệnh xác nhận gắn với nội dung bot vừa gửi. Nếu người dùng bổ sung nội dung, app đánh giá lại yêu cầu.
+- **Ảnh hưởng và phương án.** Hai lượt phân tích kỹ thuật và nghiệp vụ/kiểm thử chạy lần lượt, sau đó skill thiết kế đối chiếu kết quả để đề xuất phương án. App lưu phương án và lệnh lựa chọn trong SQLite, nên người dùng có thể trả lời sau khi app khởi động lại. ECC, AI4RE và ACE cũ không còn được nạp vào các lượt mới.
+- **Kế hoạch.** Kiro nhận phương án đã chọn cùng skill chia task, `writing-plans`, `qa-test-planner` và skill rà soát kế hoạch. Backend kiểm tra mã FR, mã T, độ phủ và thứ tự phụ thuộc trước khi lưu HTML. Các bước cấu hình không tạo thêm lượt gọi model; chúng được gắn vào các lượt hiện có qua `bindings`.
+
+### Skill local và chọn chủ động theo bước
+
+Các package nằm trong `.kiro/skills/<name>/`, gồm 16 skill đã chọn và `grilling` được liệt kê trực tiếp cùng `grill-me` trong config. Các command Spec Kit được đóng gói thành skill riêng. Có thể sửa nội dung skill trực tiếp; lượt gọi tiếp theo sẽ đọc bản mới.
+
+`skill-steps.json` có hai phần:
+
+- `steps`: danh sách skill và instruction cho từng bước `clarify`, `specify`, `design`, `tasks`, `test_plan`, `review_plan`.
+- `bindings`: gắn các lượt model hiện tại (`routing`, `specification`, `impact-code`, `impact-requirements`, `options`, `planning`) vào một hoặc nhiều bước trên.
+
+Backend chọn skill **trước mỗi lần gọi**, nạp trực tiếp Markdown của các package đã chọn vào prompt và gắn các URI `skill://` tương ứng vào profile runtime. Khi resume session, lịch sử cũ vẫn còn; prompt mới chỉ định nhóm skill đang áp dụng. Thay đổi danh sách trong JSON có hiệu lực ở lượt tiếp theo, không cần sửa Python hay khởi động lại app.
+
+Mỗi lần khởi động `app.py` (kể cả qua `start_live.py`), app tự tạo hoặc cập nhật `.kiro/agents/intake-dossier.json` theo config mới nhất. App đồng bộ danh sách skill, bỏ các skill đã gỡ khỏi config và giữ các thiết lập profile khác. Không cần chạy lệnh cấu hình riêng. Profile local dùng được ở lần mở phiên Kiro tiếp theo. App tự sinh profile riêng trong workspace của từng hồ sơ với resources của đúng lượt gọi. Demo vẫn dùng skill để phân tích và trả JSON; việc cài skill không tự cài CLI Spec Kit/OpenSpec hoặc bật thực thi native, sửa code, hook hay subagent.
 
 Profile Kiro của demo dùng dữ liệu Lark và kỹ năng phân tích ở chế độ chỉ đọc. Artifact của demo là hồ sơ HTML. Việc tạo artifact native, đối chiếu codebase và chạy validator Spec Kit/OpenSpec thuộc bước kiểm định ở dự án đích.
 

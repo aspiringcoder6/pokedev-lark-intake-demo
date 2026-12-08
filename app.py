@@ -19,6 +19,7 @@ from kiro_runner import KiroConversation, find_executable
 from lark_transport import COMMAND, EVENT_TYPE, MAX_MESSAGE, LarkTransport, ReplyRejected, normalize
 from report import render_lark_summary, render_report
 from spec import SAMPLE, mock_spec, run_kiro, validate_clarifications, validate_spec
+from skill_steps import configure_agent
 from store import Store, lock_worker
 
 
@@ -269,6 +270,11 @@ def main():
     parser.add_argument('--report-port', type=int, default=4318)
     parser.add_argument('--database', type=Path, default=ROOT / '.runtime' / 'intake.sqlite3')
     args = parser.parse_args()
+
+    try:
+        configure_agent()
+    except (OSError, ValueError) as error:
+        parser.error(f'Không cấu hình được skill Kiro: {error}')
 
     generate = mock_spec
     if args.engine == 'kiro':
