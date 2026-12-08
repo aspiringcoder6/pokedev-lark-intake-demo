@@ -22,9 +22,9 @@ Cài Kiro CLI 3.x và đăng nhập bằng `kiro-cli login`. App tìm CLI trong 
 python app.py --engine kiro
 ```
 
-App dùng client ACP V3 để chạy `kiro-cli acp --agent-engine=v3`. Mỗi yêu cầu mở một phiên với profile `intake-dossier` trong thư mục tạm. Dashboard ghi một mốc khi ACP xác nhận phiên và profile. Profile phục vụ phân tích văn bản, với các công cụ và MCP tắt. App kiểm tra JSON, mã yêu cầu và quan hệ phụ thuộc giữa các đầu việc rồi kết thúc lượt xử lý bằng trang HTML. Bản đề xuất ghi rõ giả định và câu hỏi cần xác nhận. [Tài liệu Kiro ACP](https://kiro.dev/docs/cli/acp/)
+App dùng client ACP V3 để chạy `kiro-cli acp --agent-engine=v3`. App lưu mã phiên `intake-dossier` của mỗi yêu cầu Lark trong SQLite để nạp lại ở các lượt sau. Dashboard ghi một mốc khi app lưu mã phiên. Profile phục vụ phân tích văn bản, với các công cụ và MCP tắt. App kiểm tra JSON, mã yêu cầu và quan hệ phụ thuộc giữa các đầu việc rồi kết thúc lượt xử lý bằng trang HTML. Bản đề xuất ghi rõ giả định và câu hỏi cần xác nhận. [Tài liệu Kiro ACP](https://kiro.dev/docs/cli/acp/)
 
-Nếu môi trường demo đã đặt `KIRO_API_KEY`, app dùng chế độ headless cho cách xác thực này. [Tài liệu xác thực Kiro headless](https://kiro.dev/docs/cli/headless/#authentication)
+Nếu môi trường demo đã đặt `KIRO_API_KEY`, app dùng chế độ headless cho cách xác thực này. Với hồ sơ Lark, app đọc mã phiên từ `stream-json` và dùng `--resume-id` ở lượt kế tiếp. [Tài liệu xác thực Kiro headless](https://kiro.dev/docs/cli/headless/#authentication)
 
 Chạy `python -m unittest` trong thư mục demo để kiểm tra ACP và vòng hỏi đáp Lark với các sự kiện thử.
 
@@ -55,7 +55,7 @@ Chạy `python -m unittest` trong thư mục demo để kiểm tra ACP và vòng
 
 - **Đặc tả.** `specification-router` dùng căn cứ từ hội thoại để chọn Spec Kit cho phạm vi mới độc lập hoặc OpenSpec cho thay đổi trên chức năng có sẵn. Kiro nhận chỉ dẫn và mẫu gốc của nhánh đã chọn, được ghi nguồn trong [manifest](skill_sources/manifest.json).
 - **Làm rõ.** `grill-me` và `grilling` hướng dẫn hỏi theo vòng, kèm gợi ý. Lệnh xác nhận gắn với nội dung bot vừa gửi. Nếu người dùng bổ sung nội dung, app đánh giá lại yêu cầu.
-- **Ảnh hưởng và phương án.** Kiro chạy ECC Change Impact và AI4RE Change Impact Analysis trong hai phiên riêng trên cùng hồ sơ. ACE Assess đọc cả hai kết quả để đề xuất phương án. App lưu phương án và lệnh lựa chọn trong SQLite, nên người dùng có thể trả lời sau khi app khởi động lại. Phiên bản các tài liệu sử dụng nằm trong [manifest phân tích](skill_sources/readiness/manifest.json).
+- **Ảnh hưởng và phương án.** Kiro chạy ECC Change Impact và AI4RE Change Impact Analysis lần lượt trong phiên của hồ sơ. ACE Assess đọc cả hai kết quả để đề xuất phương án. App lưu phương án và lệnh lựa chọn trong SQLite, nên người dùng có thể trả lời sau khi app khởi động lại. Phiên bản các tài liệu sử dụng nằm trong [manifest phân tích](skill_sources/readiness/manifest.json).
 - **Kế hoạch.** Kiro nhận phương án đã chọn và mẫu kế hoạch của nhánh đặc tả. Backend kiểm tra mã FR, mã T, độ phủ và thứ tự phụ thuộc trước khi lưu HTML. Hồ sơ ghi căn cứ chọn nhánh, báo cáo ảnh hưởng, phương án đã chọn và các điểm cần kiểm chứng.
 
 Profile Kiro của demo dùng dữ liệu Lark và kỹ năng phân tích ở chế độ chỉ đọc. Artifact của demo là hồ sơ HTML. Việc tạo artifact native, đối chiếu codebase và chạy validator Spec Kit/OpenSpec thuộc bước kiểm định ở dự án đích.

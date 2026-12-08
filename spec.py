@@ -142,7 +142,7 @@ def validate_clarifications(value):
     return [question.strip() for question in questions]
 
 
-def run_kiro(text, *, executable, timeout, on_session=None, dialogue=None):
+def run_kiro(text, *, executable, timeout, on_session=None, dialogue=None, workspace=None, session_id=None):
     source = {'message': text}
     dialogue_rules = ""
     if dialogue is not None:
@@ -169,7 +169,8 @@ def run_kiro(text, *, executable, timeout, on_session=None, dialogue=None):
         f"CẤU TRÚC\n{json.dumps(SCHEMA, ensure_ascii=False)}\n\n"
         f"TIN NHẮN NGUỒN (JSON)\n{json.dumps(source, ensure_ascii=False)}\n"
     )
-    output = run_cli(prompt, agent=AGENT, executable=executable, timeout=timeout, on_session=on_session)
+    output = run_cli(prompt, agent=AGENT, executable=executable, timeout=timeout,
+                     on_session=on_session, workspace=workspace, session_id=session_id)
     return parse_kiro_output(output, interactive=dialogue is not None)
 
 

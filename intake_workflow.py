@@ -2,14 +2,13 @@
 
 import hashlib
 import json
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from textwrap import shorten
 from uuid import uuid4
 
-from kiro_runner import run_cli
+from kiro_runner import KiroConversation, run_cli
 from lark_transport import intake_control
 from spec import AGENT, OPTIONAL_LISTS, SCHEMA, parse_kiro_output, requirement_codes, validate_shape, validate_spec
 
@@ -101,9 +100,10 @@ class IntakeWorkflow:
         ))
         source = 'DỮ LIỆU ĐẦU VÀO (JSON)\n' + json.dumps(context, ensure_ascii=False)
         for attempt in (1, 2):
+            options = on_session.options() if isinstance(on_session, KiroConversation) else {'on_session': on_session}
             output = run_cli(
                 f'{prompt}\n\n{source}', agent=AGENT, executable=self.executable,
-                timeout=self.timeout, on_session=on_session,
+                timeout=self.timeout, **options,
             )
             try:
                 value = parse_kiro_output(output, shapes=shapes)
@@ -233,7 +233,7 @@ class IntakeWorkflow:
         return IntakeQuestion(text, {'kind': kind, 'commands': commands, 'state': state, 'text': text})
 
     def assess(self, state, step, on_session):
-        step('analyzing_impact', 'Đang phân tích ảnh hưởng kỹ thuật và ảnh hưởng yêu cầu trong hai phiên Kiro riêng.')
+        step('analyzing_impact', 'Đang phân tích lần lượt ảnh hưởng kỹ thuật và ảnh hưởng yêu cầu trong phiên Kiro.')
         roles = {
             'impact-code': 'Dùng ECC Change Impact để rà ảnh hưởng tới code, dữ liệu, API, kiểm thử và triển khai.',
             'impact-requirements': 'Dùng AI4RE để rà ảnh hưởng tới quy tắc nghiệp vụ, yêu cầu, tài liệu và hệ thống liên quan.',
@@ -246,9 +246,7 @@ class IntakeWorkflow:
                 readiness_instructions(role), state, (IMPACT,), on_session, empty={'findings', 'risks', 'unknowns'},
             )
 
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            jobs = {role: executor.submit(analyze, role, task) for role, task in roles.items()}
-            impacts = {role: result.result() for role, result in jobs.items()}
+        impacts = {role: analyze(role, task) for role, task in roles.items()}
 
         step('assessing_options', 'Đang dùng ACE Assess để đối chiếu hai kết quả và đề xuất phương án.')
         state = state | {'impacts': impacts}

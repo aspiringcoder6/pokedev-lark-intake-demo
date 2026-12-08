@@ -33,6 +33,7 @@ _ERROR_MESSAGES = {
     "process_exited": "The Kiro CLI closed the connection before replying.",
     "protocol_error": "The Kiro CLI sent an invalid ACP message.",
     "resume_not_supported": "The Kiro CLI does not support loading sessions.",
+    "session_load_failed": "The Kiro CLI could not load the saved session.",
     "rpc_error": "The Kiro CLI rejected an ACP request.",
     "timeout": "The Kiro CLI operation timed out.",
 }
@@ -321,7 +322,8 @@ class _AcpProcess:
         if type(version) is not int or version != 1:
             raise KiroError("protocol_error")
         params: Payload = {"cwd": str(cwd), "mcpServers": []}
-        if session_id is None:
+        loading = session_id is not None
+        if not loading:
             if agent:
                 params["_meta"] = {"kiro": {"modeId": agent}}
             result = await self._request("session/new", params)
@@ -332,9 +334,15 @@ class _AcpProcess:
             capabilities = initialization.get("agentCapabilities")
             if not isinstance(capabilities, dict) or capabilities.get("loadSession") is not True:
                 raise KiroError("resume_not_supported")
-            result = await self._request("session/load", {**params, "sessionId": session_id})
+            try:
+                result = await self._request("session/load", {**params, "sessionId": session_id})
+            except KiroError as error:
+                if error.code == "rpc_error":
+                    raise KiroError("session_load_failed") from None
+                raise
         if agent and _active_mode(result) != agent:
-            raise KiroError("agent_unavailable")
+            # Kiro can open a default-mode session when the saved ID is missing.
+            raise KiroError("session_load_failed" if loading else "agent_unavailable")
         return session_id
 
     async def prompt(self, session_id: str, text: str) -> PromptResult:

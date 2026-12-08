@@ -54,6 +54,10 @@ class Store:
                     sequence INTEGER PRIMARY KEY REFERENCES lark_turns(sequence),
                     payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS kiro_sessions (
+                    request_id TEXT PRIMARY KEY REFERENCES requests(id),
+                    session_id TEXT NOT NULL UNIQUE
+                );
             ''')
 
     def connect(self):
@@ -127,6 +131,7 @@ class Store:
             'chat_id': event['chat_id'], 'engine': engine,
             'parent_id': event.get('parent_id'), 'root_id': event.get('root_id'), 'thread_id': event.get('thread_id'),
         }).fetchall()
+
         if len(matches) != 1:
             return None
         request_id, status = matches[0]
@@ -178,6 +183,8 @@ class Store:
             ''', (row['id'],))
             history = list(turns)
             job = {**dict(row), 'dialogue': [{'kind': t['kind'], 'text': t['text']} for t in history]}
+            session = db.execute('SELECT session_id FROM kiro_sessions WHERE request_id = ?', (row['id'],)).fetchone()
+            job['kiro_session_id'] = session['session_id'] if session else None
             outgoing = next((turn for turn in reversed(history) if turn['kind'] != 'answer'), None)
             if outgoing and outgoing['payload']:
                 job['skill_gate'] = json.loads(outgoing['payload'])
@@ -186,6 +193,14 @@ class Store:
                     if turn['kind'] == 'answer' and turn['sequence'] > outgoing['sequence']
                 ]
             return job
+
+    def save_kiro_session(self, request_id, session_id):
+        with closing(self.connect()) as db, db:
+            db.execute('''
+                INSERT INTO kiro_sessions(request_id, session_id) VALUES (?, ?)
+                ON CONFLICT(request_id) DO UPDATE SET session_id = excluded.session_id
+            ''', (request_id, session_id))
+            self.log(db, request_id, 'kiro_session', 'Đã lưu phiên Kiro với agent lập hồ sơ.')
 
     def step(self, request_id, stage, detail):
         with closing(self.connect()) as db, db:

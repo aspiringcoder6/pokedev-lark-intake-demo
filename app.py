@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from intake_workflow import IntakeQuestion, IntakeWorkflow
-from kiro_runner import find_executable
+from kiro_runner import KiroConversation, find_executable
 from lark_transport import COMMAND, EVENT_TYPE, MAX_MESSAGE, LarkTransport, ReplyRejected, normalize
 from report import render_lark_summary, render_report
 from spec import SAMPLE, mock_spec, run_kiro, validate_clarifications, validate_spec
@@ -96,8 +96,13 @@ class Intake:
                 def connected(_session_id):
                     self.store.step(request_id, 'kiro_session', 'Đã mở phiên Kiro ACP với agent lập hồ sơ.')
 
+                if interactive:
+                    session = KiroConversation(
+                        self.store.path.with_name(self.store.path.name + '-kiro') / request_id,
+                        job.get('kiro_session_id'), partial(self.store.save_kiro_session, request_id),
+                    )
                 if interactive and self.workflow:
-                    result = self.workflow(job, step=partial(self.store.step, request_id), on_session=connected)
+                    result = self.workflow(job, step=partial(self.store.step, request_id), on_session=session)
                     if isinstance(result, IntakeQuestion):
                         self.store.ask(request_id, result.text, gate=result.gate)
                         return
@@ -105,7 +110,7 @@ class Intake:
                 else:
                     options = {'on_session': connected}
                     if interactive:
-                        options['dialogue'] = job['dialogue']
+                        options = {'dialogue': job['dialogue'], **session.options()}
                     draft = self.generate(job['message'], **options)
             else:
                 draft = self.generate(job['message'])
