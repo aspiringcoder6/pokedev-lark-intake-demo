@@ -46,10 +46,15 @@ def normalize(payload, *, app_id, chat_id):
     except UnicodeEncodeError:
         return None
     event_id = header.get('event_id')
+    sender_ids = sender.get('sender_id') or {}
+    open_id = sender_ids.get('open_id') if isinstance(sender_ids, dict) else None
+    tenant_key = sender.get('tenant_key') or header.get('tenant_key')
     return {
         'event_id': event_id if isinstance(event_id, str) and event_id else message_id,
         'message_id': message_id, 'chat_id': message_chat, 'message': text,
         'starts_request': starts_request, 'parent_id': parent_id, 'root_id': root_id, 'thread_id': thread_id,
+        'sender_open_id': open_id if isinstance(open_id, str) and 0 < len(open_id) <= 256 else None,
+        'tenant_key': tenant_key if isinstance(tenant_key, str) and 0 < len(tenant_key) <= 256 else None,
     }
 
 

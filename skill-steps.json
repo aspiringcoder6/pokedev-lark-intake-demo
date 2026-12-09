@@ -2,35 +2,114 @@
   "steps": {
     "clarify": {
       "instruction": "Làm rõ yêu cầu. Dùng domain-modeling cho nghiệp vụ, diagnosing-bugs khi là bug. Nhận đủ skill của các nhánh; chọn Spec Kit cho phạm vi mới độc lập, OpenSpec cho thay đổi hệ thống hiện có. Nếu thiếu căn cứ thì hỏi người dùng. Chỉ áp dụng phần phù hợp với bước hiện tại.",
-      "skills": ["grill-me", "grilling", "domain-modeling", "diagnosing-bugs", "openspec-explore", "speckit-clarify"]
+      "skills": [
+        "grill-me",
+        "grilling",
+        "domain-modeling",
+        "diagnosing-bugs",
+        "openspec-explore",
+        "speckit-clarify"
+      ]
     },
     "specify": {
       "instruction": "Nhận cả hai nhánh và áp dụng nhánh trong routing. Spec Kit dùng speckit-specify. OpenSpec dùng openspec-new-change và openspec-continue-change cho proposal/spec. Trong demo chỉ phân tích theo chỉ dẫn, không tạo native artifact hoặc tự chạy hook.",
-      "skills": ["speckit-specify", "openspec-new-change", "openspec-continue-change", "grill-me", "grilling"]
+      "skills": [
+        "speckit-specify",
+        "openspec-new-change",
+        "openspec-continue-change",
+        "grill-me",
+        "grilling"
+      ]
     },
     "design": {
       "instruction": "Thiết kế theo nhánh đã chọn: speckit-plan hoặc openspec-continue-change. Dùng codebase-design; chỉ dùng improve-codebase-architecture nếu có nhu cầu cải thiện kiến trúc. Giữ các giả định chưa kiểm chứng và so sánh các phương án phù hợp.",
-      "skills": ["codebase-design", "improve-codebase-architecture", "speckit-plan", "openspec-continue-change"]
+      "skills": [
+        "codebase-design",
+        "improve-codebase-architecture",
+        "speckit-plan",
+        "openspec-continue-change"
+      ]
     },
     "tasks": {
       "instruction": "Chia task bằng speckit-tasks hoặc openspec-continue-change theo nhánh đã chọn. Dùng writing-plans để nêu bước thực hiện, sản phẩm, phụ thuộc và cách kiểm chứng. Chưa triển khai code.",
-      "skills": ["speckit-tasks", "openspec-continue-change", "writing-plans"]
+      "skills": [
+        "speckit-tasks",
+        "openspec-continue-change",
+        "writing-plans"
+      ]
     },
     "test_plan": {
       "instruction": "Lập kế hoạch kiểm thử theo yêu cầu và tiêu chí nghiệm thu; với bug phải có regression test. Không tuyên bố test đã chạy.",
-      "skills": ["qa-test-planner"]
+      "skills": [
+        "qa-test-planner"
+      ]
     },
     "review_plan": {
       "instruction": "Với Spec Kit dùng speckit-analyze để đối chiếu spec, plan và tasks. Dùng requesting-code-review làm hướng dẫn chuẩn bị nội dung cho developer review; không tự chạy subagent hoặc gửi yêu cầu review. Phân biệt kiểm tra kế hoạch với kiểm chứng code đã triển khai.",
-      "skills": ["speckit-analyze", "requesting-code-review"]
+      "skills": [
+        "speckit-analyze",
+        "requesting-code-review"
+      ]
+    },
+    "task_plans": {
+      "instruction": "Chi tiết hóa các task đã có: repo cần sửa, bước thực hiện, tiêu chí nghiệm thu, lệnh kiểm tra và đánh giá cần người approve. Không thêm cổng xác nhận kế hoạch.",
+      "skills": [
+        "writing-plans",
+        "qa-test-planner"
+      ]
+    },
+    "implement": {
+      "instruction": "Triển khai đúng task trong các repo được backend cho phép. Áp dụng TDD cho hành vi thay đổi. Không push, tạo PR, merge, gọi subagent hoặc tự chuyển task. Backend chạy kiểm tra và điều phối review.",
+      "skills": [
+        "test-driven-development",
+        "verification-before-completion"
+      ]
+    },
+    "fix_task": {
+      "instruction": "Kiểm chứng findings rồi sửa trong phạm vi task. Không tự coi review đã giải quyết; backend sẽ gọi reviewer độc lập.",
+      "skills": [
+        "receiving-code-review",
+        "test-driven-development",
+        "verification-before-completion"
+      ]
+    },
+    "review_task": {
+      "instruction": "Reviewer độc lập kiểm tra spec compliance và code quality của task, dựa vào diff, code thực tế và log kiểm tra. Chỉ đọc, không sửa code, không tự approve thay con người.",
+      "skills": [
+        "requesting-code-review",
+        "verification-before-completion"
+      ]
+    },
+    "review_pr": {
+      "instruction": "Đánh giá toàn bộ thay đổi theo specification, acceptance criteria, review từng task và log kiểm tra. Backend quyết định chờ người approve hay merge.",
+      "skills": [
+        "requesting-code-review",
+        "verification-before-completion"
+      ]
     }
   },
   "bindings": {
-    "routing": ["clarify"],
-    "specification": ["clarify", "specify"],
-    "impact-code": ["design"],
-    "impact-requirements": ["clarify", "test_plan"],
-    "options": ["design"],
-    "planning": ["tasks", "test_plan", "review_plan"]
+    "routing": [
+      "clarify"
+    ],
+    "specification": [
+      "clarify",
+      "specify"
+    ],
+    "impact-code": [
+      "design"
+    ],
+    "impact-requirements": [
+      "clarify",
+      "test_plan"
+    ],
+    "options": [
+      "design"
+    ],
+    "planning": [
+      "tasks",
+      "test_plan",
+      "review_plan"
+    ]
   }
 }

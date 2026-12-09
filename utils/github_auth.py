@@ -44,9 +44,10 @@ class GitHubApp:
             raise ValueError('Không ký được JWT GitHub App. Kiểm tra đường dẫn và định dạng PEM.') from None
 
     @staticmethod
-    def request(path, token, body=None):
+    def request(path, token, body=None, *, method=None):
         request = Request('https://api.github.com' + path,
                           data=json.dumps(body).encode() if body is not None else None,
+                          method=method,
                           headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json',
                                    'X-GitHub-Api-Version': '2026-03-10', 'User-Agent': 'pokedev-intake',
                                    'Content-Type': 'application/json'})

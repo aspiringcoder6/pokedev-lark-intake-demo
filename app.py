@@ -19,6 +19,8 @@ from kiro_runner import KiroConversation, find_executable
 from lark_transport import COMMAND, EVENT_TYPE, MAX_MESSAGE, LarkTransport, ReplyRejected, normalize
 from report import render_lark_summary, render_report
 from utils.repo_workspace import RepoManager
+from utils.delivery_workflow import DeliveryWorkflow
+from utils.delivery_report import delivery_report
 from spec import SAMPLE, mock_spec, run_kiro, validate_clarifications, validate_spec
 from skill_steps import configure_agent
 from store import Store, lock_worker
@@ -51,7 +53,7 @@ def load_env(path):
 
 class Intake:
     def __init__(self, store, engine, generate, lark=None, chat_id=None, public_base=None, dashboard_base=None,
-                 workflow=None, repositories=None):
+                 workflow=None, repositories=None, delivery=None):
         self.store = store
         self.engine = engine
         self.generate = generate
@@ -61,13 +63,15 @@ class Intake:
         self.dashboard_base = dashboard_base
         self.workflow = workflow
         self.repositories = repositories
+        self.delivery = delivery
         self.wake = Event()
 
     def record(self, payload, source, app_id, chat_id):
         event = normalize(payload, app_id=app_id, chat_id=chat_id)
         if not event:
             return None
-        result = self.store.add(event, source, self.engine, require_thread=bool(self.repositories))
+        result = self.store.add(event, source, self.engine, require_thread=bool(self.repositories),
+                                auto_implement=bool(self.delivery))
         if result:
             self.wake.set()
         return result
@@ -111,13 +115,39 @@ class Intake:
                         self.repositories.read_token if self.repositories else None,
                     )
                 if interactive and self.workflow:
-                    result = self.workflow(job, step=partial(self.store.step, request_id), on_session=session,
-                                           checkpoint=partial(self.store.checkpoint, request_id),
-                                           repositories=self.repositories)
-                    if isinstance(result, IntakeQuestion):
-                        self.store.ask(request_id, result.text, gate=result.gate)
-                        return
-                    draft, review = result
+                    execution = job['workflow'].get('execution')
+                    if execution:
+                        draft, review = execution['dossier'], execution['intake_review']
+                    else:
+                        result = self.workflow(job, step=partial(self.store.step, request_id), on_session=session,
+                                               checkpoint=partial(self.store.checkpoint, request_id),
+                                               repositories=self.repositories)
+                        if isinstance(result, IntakeQuestion):
+                            self.store.ask(request_id, result.text, gate=result.gate)
+                            return
+                        draft, review = result
+                    if self.delivery and job['workflow'].get('pipeline_version') == 2:
+                        if self.store.has_new_answers(request_id):
+                            return
+                        def save_execution(data):
+                            self.store.checkpoint(request_id, data)
+                            document = delivery_report(render_report(draft, job, self.engine, job['created'], review=review),
+                                                       data['execution'])
+                            self.store.document(request_id, draft['title'], document)
+                            path = workspace / 'documents' / f'{request_id}.html'
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            temporary = path.with_suffix('.tmp')
+                            temporary.write_text(document, encoding='utf-8')
+                            temporary.replace(path)
+                        base = self.public_base or self.dashboard_base or ''
+                        document_url = base + report_path(request_id)
+                        self.store.notice(request_id, 'execution-start', 'Kế hoạch đã sẵn sàng; đang chuyển sang triển khai.\n' + document_url)
+                        result = self.delivery(job, draft, review, self.repositories, checkpoint=save_execution,
+                                               step=partial(self.store.step, request_id),
+                                               notice=partial(self.store.notice, request_id))
+                        if isinstance(result, IntakeQuestion):
+                            self.store.ask(request_id, result.text + '\nTài liệu triển khai: ' + document_url, gate=result.gate)
+                            return
                 else:
                     options = {'on_session': connected}
                     if interactive:
@@ -135,11 +165,23 @@ class Intake:
             spec = validate_spec(draft)
             html = render_report(spec, job, self.engine, job['created'], review=review)
             reply_text = render_lark_summary(spec, review=review) if interactive else None
+            if execution := job.get('workflow', {}).get('execution'):
+                html = delivery_report(html, execution)
+                reply_text = ('Đã hoàn thành triển khai và merge PR.' if execution.get('outcome') == 'merged'
+                              else 'Đã hoàn thành kiểm tra; yêu cầu không cần thay đổi code.') + '\n' + spec['title']
         except ValueError as error:
+            if execution := job.get('workflow', {}).get('execution'):
+                execution['error'] = str(error)
+                self.store.checkpoint(request_id, job['workflow'])
             self.store.step(request_id, 'failed', str(error))
+            if job.get('workflow', {}).get('execution'):
+                self.store.notice(request_id, f'failure:{job.get("input_sequence", 0)}', 'Triển khai dừng: ' + str(error))
             return
         except Exception as error:
             self.store.step(request_id, 'failed', f'Không thể tạo hồ sơ ({type(error).__name__}).')
+            if job.get('workflow', {}).get('execution'):
+                self.store.notice(request_id, f'failure:{job.get("input_sequence", 0)}',
+                                  f'Triển khai dừng do lỗi {type(error).__name__}. Xem tiến độ trên dashboard.')
             return
         else:
             self.store.publish(request_id, spec['title'], html, reply_text)
@@ -176,6 +218,19 @@ class Intake:
                     continue
             except sqlite3.Error as error:
                 print(f'Nhật ký yêu cầu: {type(error).__name__}', flush=True)
+            self.wake.wait(1)
+            self.wake.clear()
+
+    def deliver(self):
+        # Keep Lark progress flowing even when all analysis workers are occupied.
+        while True:
+            try:
+                delivery = self.store.claim_reply(self.chat_id)
+                if delivery:
+                    self.reply(delivery)
+                    continue
+            except sqlite3.Error as error:
+                print(f'Outbox Lark: {type(error).__name__}', flush=True)
             self.wake.wait(1)
             self.wake.clear()
 
@@ -332,8 +387,9 @@ def main():
                 repositories = RepoManager.from_env()
             except ValueError as error:
                 parser.error(str(error))
+        delivery = DeliveryWorkflow(executable, repositories.github, store.permissions) if repositories else None
         intake = Intake(store, args.engine, generate, lark=lark, chat_id=chat_id, public_base=public_base,
-                        workflow=workflow, repositories=repositories)
+                        workflow=workflow, repositories=repositories, delivery=delivery)
         with LocalServer(('127.0.0.1', args.port), partial(Handler, intake=intake)) as dashboard:
             intake.dashboard_base = f'http://127.0.0.1:{dashboard.server_port}'
             if public_base:
@@ -344,6 +400,7 @@ def main():
             for number in range(args.workers):
                 Thread(target=intake.run, name=f'intake-worker-{number + 1}', daemon=True).start()
             if lark:
+                Thread(target=intake.deliver, name='lark-outbox', daemon=True).start()
                 Thread(target=lark.listen, args=(intake.receive_lark,), name='lark-websocket', daemon=True).start()
             print(f'Dashboard: http://127.0.0.1:{dashboard.server_port}', flush=True)
             try:

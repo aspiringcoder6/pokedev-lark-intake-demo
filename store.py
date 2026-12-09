@@ -2,9 +2,10 @@ import json
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from lark_transport import intake_control
+from utils.lark_permissions import LarkPermissions
 
 
 def now():
@@ -107,6 +108,8 @@ class Store:
                     )
                 ''')
 
+        self.permissions = LarkPermissions(self.connect)
+
     def connect(self):
         db = sqlite3.connect(self.path)
         db.row_factory = sqlite3.Row
@@ -119,7 +122,7 @@ class Store:
             (request_id, stage, detail, now()),
         )
 
-    def add(self, event, source, engine, *, require_thread=False):
+    def add(self, event, source, engine, *, require_thread=False, auto_implement=False):
         request_id = str(uuid4())
         with closing(self.connect()) as db, db:
             if source == 'lark':
@@ -148,11 +151,12 @@ class Store:
                 ''', (event['chat_id'], event['thread_id'], event['thread_id'])).fetchone():
                     return None
 
+            requester_id = self.permissions.remember_sender(db, event) if source == 'lark' else None
             inserted = db.execute('''
-                INSERT INTO requests(id, source, engine, event_id, message_id, chat_id, message, created, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued') ON CONFLICT DO NOTHING
+                INSERT INTO requests(id, source, engine, event_id, message_id, chat_id, message, created, status, requester_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?) ON CONFLICT DO NOTHING
             ''', (request_id, source, engine, event['event_id'], event['message_id'],
-                  event['chat_id'], event['message'], now())).rowcount
+                  event['chat_id'], event['message'], now(), requester_id)).rowcount
             if not inserted:
                 row = db.execute('''
                     SELECT id FROM requests WHERE source = ? AND (event_id = ? OR message_id = ?)
@@ -161,6 +165,9 @@ class Store:
                 request_id = row['id']
                 db.execute('UPDATE requests SET duplicates = duplicates + 1 WHERE id = ?', (request_id,))
                 return request_id, True
+            if source == 'lark' and auto_implement:
+                db.execute('UPDATE requests SET workflow_json = ? WHERE id = ?',
+                           (json.dumps({'pipeline_version': 2}), request_id))
             self.log(db, request_id, 'received', 'Đã lưu sự kiện im.message.receive_v1.')
             if source == 'lark' and event.get('thread_id'):
                 self.bind_thread(db, request_id, event['thread_id'])
@@ -193,6 +200,15 @@ class Store:
         if len(matches) != 1:
             return None
         request_id, status = matches[0]
+        current = db.execute('SELECT requester_id, workflow_json FROM requests WHERE id = ?', (request_id,)).fetchone()
+        execution = (json.loads(current['workflow_json']) if current['workflow_json'] else {}).get('execution')
+        if execution:
+            # Execution accepts user input only at the merge approval gate, from the request owner.
+            if execution['phase'] != 'awaiting_approval' or event['message'].strip() != '/chot':
+                return None
+            sender_id = self.permissions.remember_sender(db, event)
+            if not sender_id or sender_id != current['requester_id']:
+                return None
         if intake_control(event['message']):
             active_gate = db.execute('''
                 SELECT g.payload, t.message_id FROM lark_turns t
@@ -202,7 +218,7 @@ class Store:
                 ORDER BY t.sequence DESC LIMIT 1
             ''', (request_id,)).fetchone()
             if (status != 'awaiting_answer' or not active_gate or not active_gate['payload']
-                    or json.loads(active_gate['payload'])['kind'] not in {'confirmation', 'choice'}):
+                    or json.loads(active_gate['payload'])['kind'] not in {'confirmation', 'choice', 'merge_approval'}):
                 return None
             parent = event.get('parent_id')
             if parent and parent != active_gate['message_id'] and db.execute('''
@@ -213,10 +229,11 @@ class Store:
                 return None
         if not self.bind_thread(db, request_id, event.get('thread_id')):
             return None
+        sender_id = self.permissions.remember_sender(db, event)
         db.execute('''
-            INSERT INTO lark_turns(request_id, kind, text, created, event_id, message_id, thread_id)
-            VALUES (?, 'answer', ?, ?, ?, ?, ?)
-        ''', (request_id, event['message'], now(), event['event_id'], event['message_id'], event.get('thread_id')))
+            INSERT INTO lark_turns(request_id, kind, text, created, event_id, message_id, thread_id, sender_id)
+            VALUES (?, 'answer', ?, ?, ?, ?, ?, ?)
+        ''', (request_id, event['message'], now(), event['event_id'], event['message_id'], event.get('thread_id'), sender_id))
         db.execute("UPDATE lark_turns SET delivery = 'superseded' WHERE request_id = ? AND delivery = 'pending' AND kind != 'ack'",
                    (request_id,))
         db.execute('''
@@ -261,14 +278,14 @@ class Store:
                     AND NOT EXISTS (SELECT 1 FROM lark_turns t WHERE t.request_id = r.id
                                     AND t.delivery IN ('pending', 'sending'))
                     ORDER BY created, rowid LIMIT 1
-                ) RETURNING id, source, message, created, chat_id, thread_id, workflow_json, processed_sequence
+                ) RETURNING id, source, message, created, chat_id, thread_id, workflow_json, processed_sequence, requester_id
             ''', (engine, live, chat_id, chat_id)).fetchone()
             if not row:
                 return None
             label = 'Kiro CLI đang phân tích tin nhắn.' if engine == 'kiro' else 'Đang chạy bộ tạo hồ sơ mẫu.'
             self.log(db, row['id'], 'analyzing', label)
             turns = db.execute('''
-                SELECT t.sequence, t.kind, t.text, g.payload FROM lark_turns t
+                SELECT t.sequence, t.kind, t.text, t.sender_id, g.payload FROM lark_turns t
                 LEFT JOIN lark_skill_gates g ON g.sequence = t.sequence
                 WHERE t.request_id = ? AND (t.kind = 'answer'
                     OR (t.kind IN ('question', 'report') AND t.delivery IN ('sent', 'unconfirmed')))
@@ -281,6 +298,7 @@ class Store:
             job['workflow'] = json.loads(row['workflow_json']) if row['workflow_json'] else {}
             consumed = max(row['processed_sequence'], job['workflow'].get('input_sequence', 0))
             job['new_answers'] = [t['text'] for t in history if t['kind'] == 'answer' and t['sequence'] > consumed]
+            job['new_answer_turns'] = [dict(t) for t in history if t['kind'] == 'answer' and t['sequence'] > consumed]
             job['input_sequence'] = claimed
             session = db.execute('SELECT session_id FROM kiro_sessions WHERE request_id = ?', (row['id'],)).fetchone()
             job['kiro_session_id'] = session['session_id'] if session else None
@@ -305,6 +323,21 @@ class Store:
         with closing(self.connect()) as db, db:
             db.execute('UPDATE requests SET workflow_json = ? WHERE id = ? AND in_flight = 1',
                        (json.dumps(state, ensure_ascii=False), request_id))
+
+    def document(self, request_id, title, html):
+        with closing(self.connect()) as db, db:
+            db.execute('UPDATE requests SET title = ?, html = ? WHERE id = ?', (title, html, request_id))
+
+    def notice(self, request_id, key, text):
+        reply_key = str(uuid5(NAMESPACE_URL, f'progress:{request_id}:{key}'))
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM lark_turns WHERE reply_key = ?', (reply_key,)).fetchone():
+                self.queue_reply(db, request_id, 'progress', text, reply_key)
+
+    def has_new_answers(self, request_id):
+        with closing(self.connect()) as db:
+            return self.newer_answers(db, request_id)
 
     @staticmethod
     def newer_answers(db, request_id):
@@ -364,6 +397,7 @@ class Store:
                 detail = {
                     'confirmation': 'Đang chờ người dùng xác nhận nội dung hồ sơ.',
                     'choice': 'Đang chờ người dùng chọn phương án để lập kế hoạch.',
+                    'merge_approval': 'Đang chờ người tạo hồ sơ approve kết quả trước khi merge.',
                 }.get(gate['kind'] if gate else None, 'Kiro cần thông tin bổ sung để lập hồ sơ.')
                 self.log(db, request_id, 'awaiting_answer', detail)
 
@@ -394,7 +428,7 @@ class Store:
                 UPDATE lark_turns SET delivery = 'sending' WHERE sequence = (
                     SELECT t.sequence FROM lark_turns t JOIN requests r ON r.id = t.request_id
                     WHERE t.delivery = 'pending' AND r.source = 'lark' AND (? IS NULL OR r.chat_id = ?)
-                    AND r.in_flight = 0 AND NOT EXISTS (
+                    AND (r.in_flight = 0 OR t.kind = 'progress') AND NOT EXISTS (
                         SELECT 1 FROM lark_turns other WHERE other.request_id = t.request_id AND other.delivery = 'sending'
                     )
                     ORDER BY t.sequence LIMIT 1

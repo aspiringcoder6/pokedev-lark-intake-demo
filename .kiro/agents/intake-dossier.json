@@ -20,7 +20,10 @@
     "skill://.kiro/skills/writing-plans/SKILL.md",
     "skill://.kiro/skills/qa-test-planner/SKILL.md",
     "skill://.kiro/skills/speckit-analyze/SKILL.md",
-    "skill://.kiro/skills/requesting-code-review/SKILL.md"
+    "skill://.kiro/skills/requesting-code-review/SKILL.md",
+    "skill://.kiro/skills/test-driven-development/SKILL.md",
+    "skill://.kiro/skills/verification-before-completion/SKILL.md",
+    "skill://.kiro/skills/receiving-code-review/SKILL.md"
   ],
   "mcpServers": {},
   "includeMcpJson": false,

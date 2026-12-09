@@ -83,7 +83,7 @@ Backend chọn skill **trước mỗi lần gọi**, nạp trực tiếp Markdow
 
 Mỗi lần khởi động `app.py` (kể cả qua `start_live.py`), app tự tạo hoặc cập nhật `.kiro/agents/intake-dossier.json` theo config mới nhất. App đồng bộ danh sách skill, bỏ các skill đã gỡ khỏi config và giữ các thiết lập profile khác. Không cần chạy lệnh cấu hình riêng. Profile local dùng được ở lần mở phiên Kiro tiếp theo. App tự sinh profile riêng trong workspace của từng hồ sơ với resources của đúng lượt gọi. Demo vẫn dùng skill để phân tích và trả JSON; việc cài skill không tự cài CLI Spec Kit/OpenSpec hoặc bật thực thi native, sửa code, hook hay subagent.
 
-Profile Kiro của demo dùng dữ liệu Lark, kỹ năng phân tích và context code do backend truy vấn CodeGraph. Tool/MCP của agent vẫn tắt: backend gọi CLI CodeGraph tại workspace rồi đưa bằng chứng code vào prompt. Artifact của demo là hồ sơ HTML. Việc tạo artifact native và chạy validator Spec Kit/OpenSpec thuộc bước kiểm định ở dự án đích.
+Profile lập hồ sơ giữ công cụ tắt và nhận context CodeGraph. Sau khi có tài liệu, backend tạo profile triển khai và reviewer riêng: giới hạn repo được sửa theo allow list, lưu kết quả kiểm tra và điều phối commit/push/PR/merge.
 
 ### GitHub App và hai util token
 
@@ -100,7 +100,7 @@ Có thể kiểm tra hai util bằng các lệnh dưới đây; mặc định ch
 
 Nếu cần xuất token để dùng riêng, thêm `--output .env.github-read` hoặc `--output .env.github-write`. Util chỉ tạo file mới và không ghi đè `.env` đang có.
 
-**Để sau:** giới hạn quyền token theo từng repository. Bản hiện tại chỉ giới hạn loại quyền; token vẫn có phạm vi repo của installation. `GITHUB_REPOSITORIES` bên dưới chọn repo được cache, không thu hẹp quyền token.
+Hai util token đọc/ghi hiện có giữ nguyên. Luồng triển khai dùng token riêng có contents:write và pull_requests:write, giới hạn từng repo được cấp trong allow list. `GITHUB_REPOSITORIES` bên dưới chọn repo được cache, không thu hẹp quyền token.
 
 ### Main dùng chung, CodeGraph và workspace Lark
 
@@ -142,3 +142,17 @@ Mặc định có 4 worker (`INTAKE_WORKERS` hoặc `app.py --workers`). Các th
 Schema vẫn có 5 bảng: `requests`, `steps`, `lark_turns`, `lark_skill_gates`, `kiro_sessions`. `requests.workflow_json` lưu bước và kết quả để tiếp tục, mốc input đã dùng và cache kết quả model hợp lệ. `processed_sequence`, `claimed_sequence` và `in_flight` quản lý tin chờ và lượt đang chạy. Các đầu vào giữ nguyên: mở yêu cầu, trả lời câu hỏi, `/chot`, `/chon A`, chỉnh nội dung tại điểm chờ hoặc sau báo cáo. Chỉnh hồ sơ sử dụng nội dung đã có và nhánh đã chọn để rà lại hồ sơ; kết quả phân tích/phương án/kế hoạch sau đó được tạo lại từ hồ sơ đã xác nhận. Không thêm luồng chat hoặc lệnh hỏi tiến độ.
 
 Để chạy lại một yêu cầu đang ở trạng thái **Lỗi**, dừng demo rồi chạy `python start_live.py --retry <request-id>` trong môi trường đã cấu hình. Lượt phân tích bị gián đoạn được khôi phục khi khởi động lại bình thường.
+
+### Sau plan: triển khai, review và merge
+
+Hồ sơ Lark mới khi chạy với GitHub được đánh dấu `pipeline_version: 2`. Không tự triển khai lại các hồ sơ cũ chỉ vì app khởi động lại hoặc có người mention. Trước khi chạy, thêm các repo được ghi vào allow list của người tạo hồ sơ ở Admin.
+
+Luồng: plan tổng thể → plan chi tiết từng task và đánh giá cần approve → triển khai tuần tự → reviewer độc lập → commit → push nhánh `pokedev/<request-id>` → tạo/đánh giá PR → approve nếu cần → merge. Một hồ sơ có thể có PR ở nhiều repo. Main dùng chung chỉ để cập nhật và copy; sửa code trong workspace của thread.
+
+Mỗi task có tối đa **3 lượt review tổng cộng**, bao gồm lần đầu. Findings và kết quả kiểm tra được đưa lại cho implementer ở lượt sửa. Hết 3 lượt vẫn chưa đạt thì dừng, thông báo lỗi, không tạo hoặc merge PR. Kết quả review tổng thể PR chưa đạt cũng chặn merge. Các lệnh kiểm tra chạy local theo plan; **không cần cấu hình CI/CD**, không gọi Checks/Commit statuses hoặc chờ pipeline.
+
+Cờ cần approve lấy từ plan task và được đối chiếu lại với file đã sửa: thay đổi liên quan auth/security/permission/migration/SQL hoặc `.github/` cần người tạo hồ sơ approve. Chỉ `/chot` trong đúng thread, đúng người tạo hồ sơ, đúng điểm chờ mới được nhận. Backend đối chiếu HEAD của PR và gửi SHA đó khi merge; PR bị sửa commit sau review không tự merge.
+
+Checkpoint lưu trong `requests.workflow_json.execution`: plan task, lượt sửa/review, kết quả kiểm tra, commit, PR, approval và session riêng theo vai trò/task/lượt. Tiếp tục từ phần đã lưu khi app khởi động lại; không chạy lại task đã đạt hoặc tạo lại PR đã có. Các PR merge lần lượt và lưu kết quả từng repo để đối chiếu nếu một repo gặp lỗi.
+
+HTML được lưu tại `documents/<request-id>.html` trong workspace và trong SQLite, phục vụ qua `/reports/<request-id>.html`. Tin tiến độ được xếp vào outbox hiện có, giữ thứ tự theo thread; luồng gửi Lark riêng tiếp tục gửi tiến độ ngay cả khi toàn bộ worker triển khai đang bận.

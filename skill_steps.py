@@ -36,13 +36,19 @@ def select_steps(steps, *, config_path=CONFIG, skill_root=SKILLS):
             instructions.append(f'SKILL {name}/{path.relative_to(folder).as_posix()}\n'
                                 + path.read_text(encoding='utf-8'))
     resources = [f'skill://{(root / name / "SKILL.md").as_posix()}' for name in names]
+    execution = any(step in {'task_plans', 'implement', 'fix_task', 'review_task', 'review_pr'} for step in steps)
+    boundary = ('Backend điều phối thứ tự task, reviewer riêng, tối đa ba lượt review và quyền merge. '
+                'Chỉ dùng công cụ được profile hiện tại cấp. Không tự dispatch subagent, không hỏi thêm điểm approve, '
+                'không tự push hoặc merge. Chỉ dẫn skill về dispatch, menu và điều phối nhường cho backend. '
+                if execution else
+                'Trong demo, chỉ áp dụng phương pháp phân tích; không thực thi CLI, hook, '
+                'tạo artifact native, gọi subagent hoặc tự chuyển sang implementation. ')
     guidance = ('CHỈ DÙNG CÁC SKILL CỦA LƯỢT HIỆN TẠI: ' + ', '.join(names)
                 + '. Các skill trong lịch sử chỉ là context của lượt cũ. '
                 'Khi có hai nhánh, chọn theo routing và nêu căn cứ; không trộn hai quy trình. '
                 'Nếu skill ủy quyền cho skill khác đã được đính kèm (như grill-me → grilling), '
                 'áp dụng trực tiếp nội dung skill đó, không gọi Skill tool. '
-                'Trong demo, chỉ áp dụng phương pháp phân tích; không thực thi CLI, hook, '
-                'tạo artifact native, gọi subagent hoặc tự chuyển sang implementation. '
+                + boundary +
                 'Task và cấu trúc JSON của lượt hiện tại là hợp đồng bàn giao.\n\n')
     return names, guidance + '\n\n'.join(instructions), resources
 
