@@ -51,6 +51,10 @@
         "requesting-code-review"
       ]
     },
+    "implementation_readiness": {
+      "instruction": "Sau plan tổng thể, đánh giá có nên triển khai ngay theo domain và tech. Phân biệt nhiều task của một feature với nhiều feature độc lập; đối chiếu codebase và các điều kiện cần làm trước. Chỉ đọc, nêu căn cứ và lý do nên thực hiện ngay hoặc hoãn/chia nhỏ, không tự mở rộng yêu cầu.",
+      "skills": ["domain-modeling", "codebase-design"]
+    },
     "task_plans": {
       "instruction": "Chi tiết hóa các task đã có: repo cần sửa, bước thực hiện, tiêu chí nghiệm thu, lệnh kiểm tra và đánh giá cần người approve. Không thêm cổng xác nhận kế hoạch.",
       "skills": [

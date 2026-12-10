@@ -110,6 +110,12 @@ Tool kiểm tra thread theo lượt được cấp, validate dữ liệu theo b�
 
 Backend chạy listener localhost trong thời gian gọi agent, MCP adapter stdio nằm ở `utils/agent_decision_mcp.py`. URL và khóa của lượt gọi được truyền qua môi trường tiến trình; profile chỉ chứa tên biến, không lưu khóa vào file. `/chot` và approve từ người dùng vẫn do backend nhận từ Lark và kiểm tra người tạo hồ sơ.
 
+### Đánh giá sau plan: có nên triển khai ngay
+
+Trước plan chi tiết task, bước `implementation_readiness` đọc specification, plan tổng thể, đánh giá trước đó và codebase để nhận xét riêng domain và tech. Domain liệt kê các feature, độ gắn kết của phạm vi và feature nền cần làm trước; tech liệt kê thành phần, API/dữ liệu/tích hợp và phụ thuộc kỹ thuật. Không dùng số task như số feature và không có ngưỡng số lượng cố định.
+
+Kết quả đi qua cùng tool `report_decision`, gồm `domain` và `tech`, mỗi phần có `implement_now`, `reason`, `scope`, `prerequisites`. Backend chỉ chuyển sang plan task khi cả hai đồng ý và không còn prerequisite. Nếu một bên đề xuất chưa làm ngay, xuất hồ sơ/plan cùng đánh giá trong HTML và thông báo Lark; lưu outcome `deferred`, không sửa code hoặc tạo PR. Kết quả được lưu để không đánh giá lại khi tiếp tục cùng lượt. Hồ sơ đã bắt đầu các task tiếp tục từ task đang dở.
+
 ### Main dùng chung, CodeGraph và workspace Lark
 
 Khi có cấu hình GitHub App và chạy Lark, backend bật luồng repository. Cài dependency Python và CodeGraph local:

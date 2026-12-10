@@ -36,7 +36,7 @@ def select_steps(steps, *, config_path=CONFIG, skill_root=SKILLS):
             instructions.append(f'SKILL {name}/{path.relative_to(folder).as_posix()}\n'
                                 + path.read_text(encoding='utf-8'))
     resources = [f'skill://{(root / name / "SKILL.md").as_posix()}' for name in names]
-    execution = any(step in {'task_plans', 'implement', 'fix_task', 'review_task', 'review_pr'} for step in steps)
+    execution = any(step in {'implementation_readiness', 'task_plans', 'implement', 'fix_task', 'review_task', 'review_pr'} for step in steps)
     boundary = ('Backend điều phối thứ tự task, reviewer riêng, tối đa ba lượt review và quyền merge. '
                 'Chỉ dùng công cụ được profile hiện tại cấp. Không tự dispatch subagent, không hỏi thêm điểm approve, '
                 'không tự push hoặc merge. Chỉ dẫn skill về dispatch, menu và điều phối nhường cho backend. '

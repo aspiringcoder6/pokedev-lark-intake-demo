@@ -179,7 +179,7 @@ class Intake:
                             temporary.replace(path)
                         base = self.public_base or self.dashboard_base or ''
                         document_url = base + report_path(request_id)
-                        self.store.notice(request_id, 'execution-start', 'Kế hoạch đã sẵn sàng; đang chuyển sang triển khai.\n' + document_url)
+                        self.store.notice(request_id, 'execution-start', 'Kế hoạch đã sẵn sàng; đang xử lý đánh giá và tiến độ triển khai.\n' + document_url)
                         result = self.delivery(job, draft, review, self.repositories, checkpoint=save_execution,
                                                step=partial(self.store.step, request_id),
                                                notice=partial(self.store.notice, request_id), decisions=session.decisions)
@@ -205,8 +205,14 @@ class Intake:
             reply_text = render_lark_summary(spec, review=review) if interactive else None
             if execution := job.get('workflow', {}).get('execution'):
                 html = delivery_report(html, execution)
-                reply_text = ('Đã hoàn thành triển khai và merge PR.' if execution.get('outcome') == 'merged'
-                              else 'Đã hoàn thành kiểm tra; yêu cầu không cần thay đổi code.') + '\n' + spec['title']
+                if execution.get('outcome') == 'deferred':
+                    readiness = execution['readiness']
+                    reply_text = ('Đã có plan; chưa triển khai theo đánh giá domain và tech.\n'
+                                  + '\n'.join(f'{axis}: {readiness[axis]["reason"]}' for axis in ('domain', 'tech')))
+                else:
+                    reply_text = ('Đã hoàn thành triển khai và merge PR.' if execution.get('outcome') == 'merged'
+                                  else 'Đã hoàn thành kiểm tra; yêu cầu không cần thay đổi code.')
+                reply_text += '\n' + spec['title']
         except ValueError as error:
             if execution := job.get('workflow', {}).get('execution'):
                 execution['error'] = str(error)
