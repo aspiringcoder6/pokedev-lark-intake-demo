@@ -111,6 +111,7 @@ class SkillIntakeTest(unittest.TestCase):
 
     def start(self):
         request_id, _ = self.intake.receive_lark(message('om_root', '/yeucau ' + self.source))
+        self.assertIn('Đã nhận yêu cầu', self.deliver())
         return request_id
 
     def test_frontier_confirmation_and_chosen_plan_survive_restarts(self):
@@ -129,7 +130,7 @@ class SkillIntakeTest(unittest.TestCase):
             self.assertEqual(len(self.calls), 3)
 
             self.restart()
-            stale = message('om_stale', '/chot', parent_id='om_bot_1')
+            stale = message('om_stale', '/chot', parent_id='om_bot_2')
             self.assertIsNone(self.intake.receive_lark(stale))
             self.assertIsNone(self.store.claim('kiro', True, GROUP))
             self.assertEqual(len(self.calls), 3)

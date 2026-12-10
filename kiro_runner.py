@@ -32,6 +32,7 @@ class KiroConversation:
     session_id: str | None
     save_session: Callable[[str], None]
     read_token: Callable[[], str] | None = None
+    decisions: object | None = None
 
     def connected(self, session_id):
         if session_id != self.session_id:
@@ -66,9 +67,11 @@ def find_executable():
     return None
 
 
-def run_acp(prompt, cwd, agent, env, on_session, session_id=None):
+def run_acp(prompt, cwd, agent, env, on_session, session_id=None, *, completion_check=None):
     try:
         options = {'cwd': cwd, 'agent': agent, 'env': env, 'on_session': on_session}
+        if completion_check:
+            options['completion_check'] = completion_check
         try:
             response = asyncio.run(run_prompt(prompt, session_id=session_id, **options))
         except KiroError as error:
@@ -177,9 +180,35 @@ def run_headless(prompt, cwd, agent, env, timeout, *, persistent=False, session_
 
 
 def run_cli(prompt, *, agent, executable, timeout, on_session=None, workspace=None, session_id=None,
-            github_token=None):
+            github_token=None, decision=None):
+    if decision is not None:
+        with decision as invocation:
+            # Configure the sole exported tool, then ignore the agent's final prose entirely.
+            profile, environment, prompt = invocation.configure(agent, {}, prompt)
+            return _run_decision_cli(prompt, profile, environment, invocation, executable=executable,
+                                     timeout=timeout, on_session=on_session, workspace=workspace,
+                                     session_id=session_id, github_token=github_token)
+    return _run_cli(prompt, agent=agent, executable=executable, timeout=timeout, on_session=on_session,
+                    workspace=workspace, session_id=session_id, github_token=github_token)
+
+
+def _run_decision_cli(prompt, agent, environment, invocation, **options):
+    try:
+        _run_cli(prompt, agent=agent, extra_env=environment,
+                 completion_check=invocation.completed.is_set, **options)
+    except ValueError:
+        # A committed tool decision remains authoritative if CLI exit/timeout races it.
+        if not invocation.completed.is_set():
+            raise
+    return invocation.result()
+
+
+def _run_cli(prompt, *, agent, executable, timeout, on_session=None, workspace=None, session_id=None,
+             github_token=None, extra_env=None,
+             completion_check=None):
     env = {key: value for key, value in os.environ.items() if key.upper() in CLI_ENVIRONMENT and value}
     env.update(KIRO_CLI_PATH=str(Path(executable).resolve()), KIRO_TIMEOUT_SECONDS=str(timeout))
+    env.update(extra_env or {})
     # Only explicitly minted read tokens are passed by the intake host; never inherit an ambient token or PEM.
     if github_token:
         env['GITHUB_TOKEN'] = github_token
@@ -192,7 +221,8 @@ def run_cli(prompt, *, agent, executable, timeout, on_session=None, workspace=No
         if env.get('KIRO_API_KEY'):
             return run_headless(prompt, cwd, agent_name, env, timeout, persistent=workspace is not None,
                                 session_id=session_id, on_session=on_session)
-        return run_acp(prompt, cwd, agent_name, env, on_session, session_id)
+        options = {'completion_check': completion_check} if completion_check else {}
+        return run_acp(prompt, cwd, agent_name, env, on_session, session_id, **options)
 
     if workspace is not None:
         output = run_in(Path(workspace).resolve())

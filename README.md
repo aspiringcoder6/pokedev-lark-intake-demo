@@ -102,6 +102,20 @@ Nếu cần xuất token để dùng riêng, thêm `--output .env.github-read` h
 
 Hai util token đọc/ghi hiện có giữ nguyên. Backend giữ token contents:write và pull_requests:write theo từng repo trong allow list để push, tạo và merge PR. Kiro nhận token đọc và sửa code trong workspace thread. `GITHUB_REPOSITORIES` bên dưới chọn repo được cache, không thu hẹp quyền token.
 
+### Bàn giao kết quả agent qua một tool MCP
+
+Trong luồng Lark, backend cung cấp đúng một tool: `intake/report_decision(lark_thread_id, decision)`. `decision` chứa object theo mẫu của bước đang chạy: chọn repo, routing, specification/câu hỏi làm rõ, hai báo cáo ảnh hưởng, phương án, plan tổng thể, plan task, triển khai/sửa task và review task/PR. Backend đăng ký lượt gọi vào bảng `agent_invocations` trước khi gọi Kiro, gồm hồ sơ, thread, bước, task/lượt review và trạng thái. Agent không truyền bước và không quyết định bước tiếp theo.
+
+Tool kiểm tra thread theo lượt được cấp, validate dữ liệu theo bước lưu trong DB rồi lưu quyết định. Payload sai được trả lỗi để agent sửa và gọi lại. Gửi lại cùng quyết định trong lượt đó không ghi thêm; gửi quyết định khác sau khi đã nhận bị từ chối. Các thread có kênh riêng và xử lý song song. Hết lượt, kênh bị đóng. Chỉ kết quả tool được chấp nhận mới dùng để tiếp tục workflow; văn bản trả lời cuối của Kiro không được dùng thay thế. Nếu agent kết thúc mà chưa gọi tool hợp lệ thì bước thất bại. Giao thức này dùng cho cả ACP và headless; chế độ mô phỏng không có thread Lark vẫn dùng đầu ra JSON cũ.
+
+Backend chạy listener localhost trong thời gian gọi agent, MCP adapter stdio nằm ở `utils/agent_decision_mcp.py`. URL và khóa của lượt gọi được truyền qua môi trường tiến trình; profile chỉ chứa tên biến, không lưu khóa vào file. `/chot` và approve từ người dùng vẫn do backend nhận từ Lark và kiểm tra người tạo hồ sơ.
+
+### Đánh giá sau plan: có nên triển khai ngay
+
+Trước plan chi tiết task, bước `implementation_readiness` đọc specification, plan tổng thể, đánh giá trước đó và codebase để nhận xét riêng domain và tech. Domain liệt kê các feature, độ gắn kết của phạm vi và feature nền cần làm trước; tech liệt kê thành phần, API/dữ liệu/tích hợp và phụ thuộc kỹ thuật. Không dùng số task như số feature và không có ngưỡng số lượng cố định.
+
+Kết quả đi qua cùng tool `report_decision`, gồm `domain` và `tech`, mỗi phần có `implement_now`, `reason`, `scope`, `prerequisites`. Backend chỉ chuyển sang plan task khi cả hai đồng ý và không còn prerequisite. Nếu một bên đề xuất chưa làm ngay, xuất hồ sơ/plan cùng đánh giá trong HTML và thông báo Lark; lưu outcome `deferred`, không sửa code hoặc tạo PR. Kết quả được lưu để không đánh giá lại khi tiếp tục cùng lượt. Hồ sơ đã bắt đầu các task tiếp tục từ task đang dở.
+
 ### Main dùng chung, CodeGraph và workspace Lark
 
 Khi có cấu hình GitHub App và chạy Lark, backend bật luồng repository. Cài dependency Python và CodeGraph local:

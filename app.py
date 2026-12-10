@@ -23,6 +23,7 @@ from utils.lark_permissions import PermissionConflict
 from utils.admin_auth import AdminAuth
 from utils.delivery_workflow import DeliveryWorkflow
 from utils.delivery_report import delivery_report
+from utils.agent_decision import DecisionChannel
 from spec import SAMPLE, mock_spec, run_kiro, validate_clarifications, validate_spec
 from skill_steps import configure_agent
 from store import Store, lock_worker
@@ -83,7 +84,7 @@ class Intake:
             if source != 'lark':
                 return None
             return self.register_lark_user(event)
-        result = self.store.add(event, source, self.engine, require_thread=bool(self.repositories),
+        result = self.store.add(event, source, self.engine, require_thread=bool(self.workflow or self.repositories),
                                 auto_implement=bool(self.delivery))
         if result:
             self.wake.set()
@@ -148,6 +149,8 @@ class Intake:
                         workspace,
                         job.get('kiro_session_id'), partial(self.store.save_kiro_session, request_id),
                         self.repositories.read_token if self.repositories else None,
+                        decisions=(DecisionChannel(self.store.path, request_id, job['thread_id'])
+                                   if job.get('thread_id') else None),
                     )
                 if interactive and self.workflow:
                     execution = job['workflow'].get('execution')
@@ -176,17 +179,17 @@ class Intake:
                             temporary.replace(path)
                         base = self.public_base or self.dashboard_base or ''
                         document_url = base + report_path(request_id)
-                        self.store.notice(request_id, 'execution-start', 'Kế hoạch đã sẵn sàng; đang chuyển sang triển khai.\n' + document_url)
+                        self.store.notice(request_id, 'execution-start', 'Kế hoạch đã sẵn sàng; đang xử lý đánh giá và tiến độ triển khai.\n' + document_url)
                         result = self.delivery(job, draft, review, self.repositories, checkpoint=save_execution,
                                                step=partial(self.store.step, request_id),
-                                               notice=partial(self.store.notice, request_id))
+                                               notice=partial(self.store.notice, request_id), decisions=session.decisions)
                         if isinstance(result, IntakeQuestion):
                             self.store.ask(request_id, result.text + '\nTài liệu triển khai: ' + document_url, gate=result.gate)
                             return
                 else:
                     options = {'on_session': connected}
                     if interactive:
-                        options = {'dialogue': job['dialogue'], **session.options()}
+                        options = {'dialogue': job['dialogue'], **session.options(), 'decision_channel': session.decisions}
                     draft = self.generate(job['message'], **options)
             else:
                 draft = self.generate(job['message'])
@@ -202,8 +205,14 @@ class Intake:
             reply_text = render_lark_summary(spec, review=review) if interactive else None
             if execution := job.get('workflow', {}).get('execution'):
                 html = delivery_report(html, execution)
-                reply_text = ('Đã hoàn thành triển khai và merge PR.' if execution.get('outcome') == 'merged'
-                              else 'Đã hoàn thành kiểm tra; yêu cầu không cần thay đổi code.') + '\n' + spec['title']
+                if execution.get('outcome') == 'deferred':
+                    readiness = execution['readiness']
+                    reply_text = ('Đã có plan; chưa triển khai theo đánh giá domain và tech.\n'
+                                  + '\n'.join(f'{axis}: {readiness[axis]["reason"]}' for axis in ('domain', 'tech')))
+                else:
+                    reply_text = ('Đã hoàn thành triển khai và merge PR.' if execution.get('outcome') == 'merged'
+                                  else 'Đã hoàn thành kiểm tra; yêu cầu không cần thay đổi code.')
+                reply_text += '\n' + spec['title']
         except ValueError as error:
             if execution := job.get('workflow', {}).get('execution'):
                 execution['error'] = str(error)

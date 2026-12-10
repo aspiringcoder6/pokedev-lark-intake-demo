@@ -9,6 +9,7 @@ const stages = {
   routing_spec: 'Chọn hướng đặc tả', reviewing_spec: 'Kiểm định yêu cầu',
   analyzing_impact: 'Đánh giá ảnh hưởng', assessing_options: 'Đề xuất phương án',
   planning: 'Lập kế hoạch',
+  implementation_readiness: 'Đánh giá triển khai: domain và tech', implementation_deferred: 'Chưa triển khai theo đánh giá',
   task_plans: 'Plan chi tiết task', implementing: 'Triển khai task', reviewing_task: 'Review task',
   creating_pr: 'Tạo Pull Request', reviewing_pr: 'Đánh giá PR', merged: 'Đã merge',
   syncing_main: 'Cập nhật main và CodeGraph', selecting_repos: 'Chọn repository', workspace_ready: 'Workspace sẵn sàng',

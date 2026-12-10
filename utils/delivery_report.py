@@ -5,6 +5,21 @@ import json
 
 
 def delivery_report(html, execution):
+    readiness = execution.get('readiness')
+    assessment = ''
+    if readiness:
+        assessment = '<h3>Đánh giá có nên triển khai ngay</h3>'
+        for axis, title in (('domain', 'Domain'), ('tech', 'Tech')):
+            result = readiness[axis]
+            scope_label = 'Feature cần làm' if axis == 'domain' else 'Thành phần kỹ thuật'
+            assessment += ('<article><h4>' + title + ' · '
+                           + ('Nên triển khai ngay' if result['implement_now'] else 'Chưa nên triển khai ngay')
+                           + '</h4><p>' + escape(result['reason']) + '</p><h5>' + scope_label
+                           + f' ({len(result["scope"])})</h5><ul>'
+                           + ''.join('<li>' + escape(item) + '</li>' for item in result['scope'])
+                           + '</ul><h5>Cần hoàn thành trước</h5><ul>'
+                           + ''.join('<li>' + escape(item) + '</li>' for item in result['prerequisites'])
+                           + '</ul></article>')
     rows = []
     for task in execution.get('tasks', []):
         plan = task['plan']
@@ -26,7 +41,7 @@ def delivery_report(html, execution):
                     for name, pull in execution.get('pulls', {}).items())
     final = execution.get('final_review', {})
     section = ('<section id="implementation"><h2>Triển khai và kiểm định</h2><p>Trạng thái: '
-               + escape(execution['phase']) + '</p>' + ''.join(rows)
+               + escape(execution['phase']) + '</p>' + assessment + ''.join(rows)
                + '<h3>Đánh giá PR</h3><p>' + escape(final.get('summary', 'Chưa có kết quả.')) + '</p><ul>'
                + ''.join('<li>' + escape(item) + '</li>' for item in final.get('findings', []))
                + '</ul><ul>' + pulls + '</ul><p>' + escape(execution.get('error', '')) + '</p></section>')

@@ -76,6 +76,17 @@ class IntakeWorkflow:
         source = 'DỮ LIỆU ĐẦU VÀO (JSON)\n' + json.dumps(context, ensure_ascii=False)
         for attempt in (1, 2):
             options = on_session.options() if isinstance(on_session, KiroConversation) else {'on_session': on_session}
+            if isinstance(on_session, KiroConversation) and on_session.decisions:
+                def validate_decision(value):
+                    if not isinstance(value, dict) or value.keys() not in shapes:
+                        raise ValueError('Quyết định sai các trường của bước hiện tại.')
+                    shape = next(schema for schema in schemas if schema.keys() == value.keys())
+                    validate_shape(value, shape, label='quyết định', optional=empty)
+                    if 'clarifications' in value:
+                        self.frontier(value['clarifications'])
+                    if validate:
+                        validate(value)
+                options['decision'] = on_session.decisions.invocation(skill_step, validate_decision)
             output = run_cli(
                 f'{prompt}\n\n{source}', agent=agent, executable=self.executable,
                 timeout=self.timeout, **options,
@@ -144,11 +155,17 @@ class IntakeWorkflow:
         try:
             if repositories and not data.get('repositories'):
                 def select(candidates):
+                    def validate_repositories(value):
+                        names = value['repositories']
+                        known = {repo['name'] for repo in candidates}
+                        if not names or len(names) != len(set(names)) or any(name not in known for name in names):
+                            raise ValueError('Chọn repo duy nhất và có trong candidates.')
+                        return value
                     result = self.ask_model(
                         'Chọn các repository thực sự liên quan đến yêu cầu bằng mô tả và bằng chứng CodeGraph. '
                         'Chỉ trả tên đầy đủ có trong candidates; không tự tạo repository mới.',
                         {'request': job['message'], 'candidates': candidates}, ({'repositories': ['owner/name']},),
-                        on_session, skill_step='routing',
+                        on_session, skill_step='selecting_repos', validate=validate_repositories,
                     )
                     return result['repositories']
                 data['repositories'] = repositories.prepare(job, select, step)
