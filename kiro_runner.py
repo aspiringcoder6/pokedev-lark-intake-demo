@@ -5,7 +5,7 @@ import json
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event, Timer
@@ -32,6 +32,7 @@ class KiroConversation:
     session_id: str | None
     save_session: Callable[[str], None]
     read_token: Callable[[], str] | None = None
+    write_access: dict | None = field(default=None, repr=False)
 
     def connected(self, session_id):
         if session_id != self.session_id:
@@ -44,7 +45,18 @@ class KiroConversation:
         options = {'workspace': self.workspace, 'session_id': self.session_id, 'on_session': self.connected}
         if self.read_token:
             options['github_token'] = self.read_token()
+        if self.write_access:
+            options['github_write_token'] = self.write_access['token']
+            options['github_write_repositories'] = self.write_access['repositories']
         return options
+
+    def access_instructions(self):
+        if not self.write_access:
+            return 'Không được cấp GITHUB_WRITE_TOKEN; không có quyền ghi repository.'
+        repositories = ', '.join(self.write_access['repositories'])
+        return (f'GITHUB_TOKEN có quyền đọc toàn bộ repository của installation. '
+                f'GITHUB_WRITE_TOKEN chỉ có quyền ghi các repository: {repositories}. '
+                'Chỉ dùng token ghi trong đúng danh sách này; không chia sẻ hoặc in token ra đầu ra.')
 
 
 def find_executable():
@@ -171,12 +183,16 @@ def run_headless(prompt, cwd, agent, env, timeout, *, persistent=False, session_
     raise ValueError(f'Kiro CLI kết thúc với mã {returncode}. Kiểm tra phiên bản và đăng nhập.')
 
 
-def run_cli(prompt, *, agent, executable, timeout, on_session=None, workspace=None, session_id=None, github_token=None):
+def run_cli(prompt, *, agent, executable, timeout, on_session=None, workspace=None, session_id=None,
+            github_token=None, github_write_token=None, github_write_repositories=()):
     env = {key: value for key, value in os.environ.items() if key.upper() in CLI_ENVIRONMENT and value}
     env.update(KIRO_CLI_PATH=str(Path(executable).resolve()), KIRO_TIMEOUT_SECONDS=str(timeout))
     # Only explicitly minted read tokens are passed by the intake host; never inherit an ambient token or PEM.
     if github_token:
         env['GITHUB_TOKEN'] = github_token
+    if github_write_token and github_write_repositories:
+        env['GITHUB_WRITE_TOKEN'] = github_write_token
+        env['GITHUB_WRITE_REPOSITORIES'] = json.dumps(github_write_repositories, ensure_ascii=False)
     agent_name = agent['name']
 
     def run_in(cwd):
