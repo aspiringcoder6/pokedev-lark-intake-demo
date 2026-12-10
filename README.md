@@ -102,6 +102,14 @@ Nếu cần xuất token để dùng riêng, thêm `--output .env.github-read` h
 
 Hai util token đọc/ghi hiện có giữ nguyên. Luồng triển khai dùng token riêng có contents:write và pull_requests:write, giới hạn từng repo được cấp trong allow list. `GITHUB_REPOSITORIES` bên dưới chọn repo được cache, không thu hẹp quyền token.
 
+### Bàn giao kết quả agent qua một tool MCP
+
+Trong luồng Lark, backend cung cấp đúng một tool: `intake/report_decision(lark_thread_id, decision)`. `decision` chứa object theo mẫu của bước đang chạy: chọn repo, routing, specification/câu hỏi làm rõ, hai báo cáo ảnh hưởng, phương án, plan tổng thể, plan task, triển khai/sửa task và review task/PR. Backend đăng ký lượt gọi vào bảng `agent_invocations` trước khi gọi Kiro, gồm hồ sơ, thread, bước, task/lượt review và trạng thái. Agent không truyền bước và không quyết định bước tiếp theo.
+
+Tool kiểm tra thread theo lượt được cấp, validate dữ liệu theo bước lưu trong DB rồi lưu quyết định. Payload sai được trả lỗi để agent sửa và gọi lại. Gửi lại cùng quyết định trong lượt đó không ghi thêm; gửi quyết định khác sau khi đã nhận bị từ chối. Các thread có kênh riêng và xử lý song song. Hết lượt, kênh bị đóng. Chỉ kết quả tool được chấp nhận mới dùng để tiếp tục workflow; văn bản trả lời cuối của Kiro không được dùng thay thế. Nếu agent kết thúc mà chưa gọi tool hợp lệ thì bước thất bại. Giao thức này dùng cho cả ACP và headless; chế độ mô phỏng không có thread Lark vẫn dùng đầu ra JSON cũ.
+
+Backend chạy listener localhost trong thời gian gọi agent, MCP adapter stdio nằm ở `utils/agent_decision_mcp.py`. URL và khóa của lượt gọi được truyền qua môi trường tiến trình; profile chỉ chứa tên biến, không lưu khóa vào file. `/chot` và approve từ người dùng vẫn do backend nhận từ Lark và kiểm tra người tạo hồ sơ.
+
 ### Main dùng chung, CodeGraph và workspace Lark
 
 Khi có cấu hình GitHub App và chạy Lark, backend bật luồng repository. Cài dependency Python và CodeGraph local:

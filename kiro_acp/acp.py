@@ -418,6 +418,7 @@ async def _execute(
     on_event: EventHandler | None = None,
     on_permission: PermissionHandler | None = None,
     on_session: SessionHandler | None = None,
+    completion_check: Callable[[], bool] | None = None,
 ) -> PromptResult | None:
     client = await _AcpProcess.start(cwd, on_event, on_permission, env)
     try:
@@ -430,6 +431,20 @@ async def _execute(
             except Exception:  # noqa: BLE001 - Do not expose callback internals.
                 raise KiroError("callback_error") from None
         if prompt is not None:
+            if completion_check is not None:
+                task = asyncio.create_task(client.prompt(session_id, prompt))
+                try:
+                    while not task.done():
+                        if completion_check():
+                            # Let the MCP acknowledgement flush before closing the CLI.
+                            await asyncio.sleep(0.25)
+                            return PromptResult(text='', session_id=session_id, stop_reason='end_turn')
+                        await asyncio.wait({task}, timeout=0.05)
+                    return task.result()
+                finally:
+                    if not task.done():
+                        task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
             return await client.prompt(session_id, prompt)
         return None
     finally:
@@ -460,6 +475,7 @@ async def run_prompt(
     on_session: SessionHandler | None = None,
     agent: str | None = None,
     env: Mapping[str, str] | None = None,
+    completion_check: Callable[[], bool] | None = None,
 ) -> PromptResult:
     """Run one turn and close the CLI. The caller supplies the role-specific prompt.
 
@@ -483,6 +499,7 @@ async def run_prompt(
                 on_event=on_event,
                 on_permission=on_permission,
                 on_session=on_session,
+                completion_check=completion_check,
             ),
             timeout=_timeout_seconds(environment),
         )

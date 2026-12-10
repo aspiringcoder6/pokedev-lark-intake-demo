@@ -142,7 +142,8 @@ def validate_clarifications(value):
     return [question.strip() for question in questions]
 
 
-def run_kiro(text, *, executable, timeout, on_session=None, dialogue=None, workspace=None, session_id=None):
+def run_kiro(text, *, executable, timeout, on_session=None, dialogue=None, workspace=None, session_id=None,
+             github_token=None, github_write_token=None, github_write_repositories=(), decision_channel=None):
     source = {'message': text}
     dialogue_rules = ""
     if dialogue is not None:
@@ -169,8 +170,16 @@ def run_kiro(text, *, executable, timeout, on_session=None, dialogue=None, works
         f"CẤU TRÚC\n{json.dumps(SCHEMA, ensure_ascii=False)}\n\n"
         f"TIN NHẮN NGUỒN (JSON)\n{json.dumps(source, ensure_ascii=False)}\n"
     )
+    def validate_decision(value):
+        if isinstance(value, dict) and 'clarifications' in value and dialogue is not None:
+            validate_clarifications(value)
+        else:
+            validate_spec(value)
     output = run_cli(prompt, agent=AGENT, executable=executable, timeout=timeout,
-                     on_session=on_session, workspace=workspace, session_id=session_id)
+                     on_session=on_session, workspace=workspace, session_id=session_id,
+                     github_token=github_token, github_write_token=github_write_token,
+                     github_write_repositories=github_write_repositories,
+                     decision=decision_channel.invocation('dossier', validate_decision) if decision_channel else None)
     return parse_kiro_output(output, interactive=dialogue is not None)
 
 

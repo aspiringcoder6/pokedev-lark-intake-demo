@@ -54,6 +54,8 @@ def select_steps(steps, *, config_path=CONFIG, skill_root=SKILLS):
 
 
 def agent_for_steps(agent, steps):
+    if steps == 'selecting_repos':
+        steps = 'routing'
     names, instructions, resources = select_steps(steps)
     selected = dict(agent)
     selected['resources'] = resources

@@ -23,6 +23,7 @@ from utils.lark_permissions import PermissionConflict
 from utils.admin_auth import AdminAuth
 from utils.delivery_workflow import DeliveryWorkflow
 from utils.delivery_report import delivery_report
+from utils.agent_decision import DecisionChannel
 from spec import SAMPLE, mock_spec, run_kiro, validate_clarifications, validate_spec
 from skill_steps import configure_agent
 from store import Store, lock_worker
@@ -149,6 +150,7 @@ class Intake:
                         job.get('kiro_session_id'), partial(self.store.save_kiro_session, request_id),
                         self.repositories.read_token if self.repositories else None,
                         self.delivery.agent_write_access(job) if self.delivery else None,
+                        DecisionChannel(self.store.path, request_id, job['thread_id']),
                     )
                 if interactive and self.workflow:
                     execution = job['workflow'].get('execution')
@@ -180,14 +182,14 @@ class Intake:
                         self.store.notice(request_id, 'execution-start', 'Kế hoạch đã sẵn sàng; đang chuyển sang triển khai.\n' + document_url)
                         result = self.delivery(job, draft, review, self.repositories, checkpoint=save_execution,
                                                step=partial(self.store.step, request_id),
-                                               notice=partial(self.store.notice, request_id))
+                                               notice=partial(self.store.notice, request_id), decisions=session.decisions)
                         if isinstance(result, IntakeQuestion):
                             self.store.ask(request_id, result.text + '\nTài liệu triển khai: ' + document_url, gate=result.gate)
                             return
                 else:
                     options = {'on_session': connected}
                     if interactive:
-                        options = {'dialogue': job['dialogue'], **session.options()}
+                        options = {'dialogue': job['dialogue'], **session.options(), 'decision_channel': session.decisions}
                     draft = self.generate(job['message'], **options)
             else:
                 draft = self.generate(job['message'])
