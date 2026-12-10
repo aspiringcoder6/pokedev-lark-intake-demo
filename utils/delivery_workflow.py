@@ -22,22 +22,11 @@ class DeliveryWorkflow:
             raise ValueError('Chưa xác định được người tạo hồ sơ để kiểm tra allow list quyền ghi.')
         return {name.casefold() for name in user['write_repositories']}
 
-    def agent_write_access(self, job, repositories=None):
-        user = self.permissions.get(job.get('requester_id'))
-        if not user:
-            return None
-        allowed = user['write_repositories']
-        if repositories is not None:
-            allowed_by_name = {name.casefold(): name for name in allowed}
-            if any(name.casefold() not in allowed_by_name for name in repositories):
-                raise ValueError('Không thể cấp token write ngoài allow list của người tạo /yeucau.')
-            allowed = [allowed_by_name[name.casefold()] for name in repositories]
-        if not allowed:
-            return None
-        return {'token': self.github.token_for_repositories(allowed, requester_id=job['requester_id']),
-                'repositories': allowed}
-
     def ask(self, role, task, context, state, repos, save, read_token, *, job, writable=(), key=None):
+        if writable:
+            allowed = self.allowed(job)
+            if any(name.casefold() not in allowed for name in writable):
+                raise ValueError('Allow list đã đổi trước khi cấp quyền sửa workspace.')
         tools = ['read', 'write', 'shell'] if writable else ['read']
         commands = [' '.join(validate_command(check['command'])) for check in context.get('task', {}).get('checks', [])]
         rules = [{'capability': 'fs_read', 'match': ['repos/**'], 'effect': 'allow'}]
@@ -60,9 +49,7 @@ class DeliveryWorkflow:
         def connected(session_id):
             state.setdefault('sessions', {})[key] = session_id
             save()
-        write_access = self.agent_write_access(job, writable) if writable else None
-        session = KiroConversation(repos.workspace, state.get('sessions', {}).get(key), connected,
-                                   read_token, write_access)
+        session = KiroConversation(repos.workspace, state.get('sessions', {}).get(key), connected, read_token)
         prompt = ('Backend là bộ điều phối. Các chỉ dẫn skill về menu, dispatch, pause và merge được thay bằng '
                   'quy trình backend: triển khai task, reviewer riêng, tối đa 3 lượt review; chỉ chờ người ở '
                   'làm rõ specification hoặc approve trước merge. Token GITHUB_TOKEN chỉ đọc codebase.\n'

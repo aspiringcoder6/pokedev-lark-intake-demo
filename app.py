@@ -148,7 +148,6 @@ class Intake:
                         workspace,
                         job.get('kiro_session_id'), partial(self.store.save_kiro_session, request_id),
                         self.repositories.read_token if self.repositories else None,
-                        self.delivery.agent_write_access(job) if self.delivery else None,
                     )
                 if interactive and self.workflow:
                     execution = job['workflow'].get('execution')

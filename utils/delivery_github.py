@@ -26,33 +26,6 @@ class DeliveryGitHub:
         self.tokens[repository] = (result['token'], datetime.fromisoformat(result['expires_at'].replace('Z', '+00:00')))
         return result['token']
 
-    def token_for_repositories(self, repositories, *, requester_id):
-        """Mint a contents/PR write token restricted to exactly these repositories."""
-        names = tuple(sorted(set(repositories), key=str.casefold))
-        if not names or len(names) > 500:
-            raise ValueError('Token write cần từ 1 đến 500 repo được cho phép.')
-        key = ('agent', requester_id, *(name.casefold() for name in names))
-        saved = self.tokens.get(key)
-        if saved and saved[1] > datetime.now(UTC) + timedelta(minutes=2):
-            return saved[0]
-        accessible = {item['full_name'].casefold(): item for item in self.github.repositories()}
-        if any(name.casefold() not in accessible for name in names):
-            raise ValueError('Repo trong allow list không thuộc GitHub App installation; không cấp token write.')
-        canonical = [accessible[name.casefold()] for name in names]
-        result = self.github.request(f'/app/installations/{self.github.installation()}/access_tokens',
-                                     self.github.jwt(), {'repository_ids': [repo['id'] for repo in canonical], 'permissions': {
-                                         'contents': 'write', 'pull_requests': 'write'}})
-        actual = {str(item.get('id')) for item in result.get('repositories', [])}
-        permissions = result.get('permissions', {})
-        if (actual != {str(repo['id']) for repo in canonical}
-                or permissions.get('contents') != 'write'
-                or permissions.get('pull_requests') != 'write'
-                or any(name not in {'contents', 'pull_requests', 'metadata'} and value != 'none'
-                       for name, value in permissions.items())):
-            raise ValueError('GitHub trả token write khác danh sách repo hoặc quyền đã yêu cầu.')
-        self.tokens[key] = (result['token'], datetime.fromisoformat(result['expires_at'].replace('Z', '+00:00')))
-        return result['token']
-
     def call(self, repo, suffix, body=None, method=None):
         return self.github.request(f'/repos/{repo}{suffix}', self.token(repo), body, method=method)
 

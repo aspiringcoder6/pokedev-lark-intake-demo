@@ -100,7 +100,7 @@ Có thể kiểm tra hai util bằng các lệnh dưới đây; mặc định ch
 
 Nếu cần xuất token để dùng riêng, thêm `--output .env.github-read` hoặc `--output .env.github-write`. Util chỉ tạo file mới và không ghi đè `.env` đang có.
 
-Hai util token đọc/ghi hiện có giữ nguyên. Luồng triển khai dùng token riêng có contents:write và pull_requests:write, giới hạn từng repo được cấp trong allow list. `GITHUB_REPOSITORIES` bên dưới chọn repo được cache, không thu hẹp quyền token.
+Hai util token đọc/ghi hiện có giữ nguyên. Backend giữ token contents:write và pull_requests:write theo từng repo trong allow list để push, tạo và merge PR. Kiro nhận token đọc và sửa code trong workspace thread. `GITHUB_REPOSITORIES` bên dưới chọn repo được cache, không thu hẹp quyền token.
 
 ### Main dùng chung, CodeGraph và workspace Lark
 

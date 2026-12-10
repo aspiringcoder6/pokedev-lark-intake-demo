@@ -1,7 +1,6 @@
 """Exercise skill selection, Lark gates and the dossier with fixed model responses."""
 
 import json
-import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -63,34 +62,36 @@ class SkillIntakeTest(unittest.TestCase):
 
     def do_model(self, prompt, **kwargs):
         self.assertEqual(kwargs['agent']['tools'], [])
-        task = prompt.split('\n\n', 2)[1]
+        header = prompt.split('\n\nCHỈ DẪN TIN CẬY\n', 1)[0]
+        task = header.rsplit('\n\n', 1)[-1]
         data = json.loads(prompt.rsplit('DỮ LIỆU ĐẦU VÀO (JSON)\n', 1)[1])
         self.calls.append((task, data))
         if task.startswith('Chọn hướng đặc tả'):
-            self.assertIn('# Specification Router', prompt)
+            self.assertIn('SKILL openspec-explore/SKILL.md', prompt)
+            self.assertIn('SKILL speckit-clarify/SKILL.md', prompt)
             return json.dumps({'route': self.route, 'reason': 'Dựa vào mô tả của người dùng.',
                                'evidence_ids': ['S1']})
         if task.startswith('Rà soát mục tiêu'):
-            self.assertIn('Call the Skill tool with "grilling".', prompt)
-            if self.route == 'spec-kit':
-                self.assertIn('spec-kit/specify.md', prompt)
-                self.assertNotIn('CHỈ DẪN / MẪU openspec/explore.md', prompt)
-            else:
-                self.assertIn('openspec/explore.md', prompt)
-                self.assertNotIn('CHỈ DẪN / MẪU spec-kit/specify.md', prompt)
+            self.assertIn('SKILL grilling/SKILL.md', prompt)
+            self.assertIn('SKILL speckit-specify/SKILL.md', prompt)
+            self.assertIn('SKILL openspec-new-change/SKILL.md', prompt)
+            self.assertEqual(data['routing']['route'], self.route)
             return json.dumps(SAMPLE_BRIEF if self.reviewed else FRONTIER)
-        if task.startswith('Dùng ECC') or task.startswith('Dùng AI4RE'):
-            self.assertIn('Change Impact', prompt)
+        if task.startswith(('Rà ảnh hưởng kỹ thuật', 'Rà ảnh hưởng yêu cầu')):
+            skill = 'codebase-design' if task.startswith('Rà ảnh hưởng kỹ thuật') else 'qa-test-planner'
+            self.assertIn(f'SKILL {skill}/SKILL.md', prompt)
             self.assertNotIn('impacts', data)
             return json.dumps(IMPACT)
-        if task.startswith('Dùng ACE'):
-            self.assertIn('## Complexity criteria', prompt)
+        if task.startswith('So sánh phương án'):
+            self.assertIn('SKILL improve-codebase-architecture/SKILL.md', prompt)
             self.assertEqual(set(data['impacts']), {'impact-code', 'impact-requirements'})
             return json.dumps(OPTIONS)
         self.assertTrue(task.startswith('Lập kế hoạch tổng thể'))
         self.assertEqual(data['selected_option']['id'], 'B')
         self.assertEqual(data['brief'], SAMPLE_BRIEF)
-        self.assertIn('spec-kit/plan.md' if self.route == 'spec-kit' else 'openspec/design.md', prompt)
+        self.assertIn('SKILL speckit-tasks/SKILL.md', prompt)
+        self.assertIn('SKILL openspec-continue-change/SKILL.md', prompt)
+        self.assertEqual(data['routing']['route'], self.route)
         return json.dumps(SAMPLE_PLAN)
 
     def analyze(self):
@@ -123,42 +124,42 @@ class SkillIntakeTest(unittest.TestCase):
             self.assertEqual(self.answer('answer', 'Ban điều hành tạo ca.'), (request_id, False))
             self.reviewed = True
             self.analyze()
-            confirmation = re.search(r'/chot [0-9a-f]+', self.deliver())[0]
+            self.assertIn('/chot', self.deliver())
             self.assertIsNone(self.store.report(request_id))
-            self.assertEqual(len(self.calls), 4)
+            self.assertEqual(len(self.calls), 3)
 
             self.restart()
-            self.answer('stale', '/chot 000000000000')
-            self.analyze()
-            self.assertIn(confirmation, self.deliver())
-            self.assertEqual(len(self.calls), 4)
+            stale = message('om_stale', '/chot', parent_id='om_bot_1')
+            self.assertIsNone(self.intake.receive_lark(stale))
+            self.assertIsNone(self.store.claim('kiro', True, GROUP))
+            self.assertEqual(len(self.calls), 3)
 
-            self.answer('confirmed', confirmation)
+            self.answer('confirmed', '/chot')
             self.analyze()
             options = self.deliver()
-            selection = re.search(r'/chon [0-9a-f]+', options)[0]
+            self.assertIn('/chon B', options)
             self.assertIn('Đề xuất A', options)
-            self.assertEqual(len(self.calls), 7)
-            self.assertEqual(self.calls[4][1], self.calls[5][1])
+            self.assertEqual(len(self.calls), 6)
+            self.assertEqual(self.calls[3][1], self.calls[4][1])
             self.assertIsNone(self.store.report(request_id))
 
             self.restart()
-            self.answer('selected', f'{selection} B')
+            self.answer('selected', '/chon B')
             self.analyze()
             result = self.deliver()
-            self.assertEqual(len(self.calls), 8)
+            self.assertEqual(len(self.calls), 7)
             self.assertIn('Phương án đã chọn B', result)
             self.assertIn(f'/reports/{request_id}.html', result)
             html = self.store.report(request_id)
             self.assertIn('Đánh giá trước khi lập kế hoạch', html)
-            self.assertIn('Ảnh hưởng yêu cầu · AI4RE', html)
+            self.assertIn('Ảnh hưởng yêu cầu', html)
             self.assertIn('B · Dùng giao diện lịch sẵn có', html)
             self.assertIn('Ban điều hành tạo ca.', html)
             self.assertIn('FR-01', html)
             self.assertIn('T-01', html)
-            self.assertNotIn(confirmation, html)
+            self.assertNotIn('/chot', html)
             self.assertEqual(self.store.detail(request_id)['status'], 'ready')
-            self.assertIsNone(self.answer('replayed', f'{selection} A'))
+            self.assertIsNone(self.answer('replayed', '/chon A'))
             self.assertIsNone(self.store.claim('kiro', True, GROUP))
 
     def test_existing_capability_uses_openspec_and_waits_for_option(self):
@@ -172,8 +173,8 @@ class SkillIntakeTest(unittest.TestCase):
             self.assertIn('Chọn phương án lập kế hoạch', options)
             self.assertEqual(len(self.calls), 5)
             self.assertIsNone(self.store.report(request_id))
-            selection = re.search(r'/chon [0-9a-f]+ B', options)[0]
-            self.answer('selected', selection)
+            self.assertIn('/chon B', options)
+            self.answer('selected', '/chon B')
             self.analyze()
             self.assertIn('Hướng OpenSpec', self.deliver())
         self.assertIn('Hướng đặc tả · OpenSpec', self.store.report(request_id))

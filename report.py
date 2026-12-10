@@ -57,8 +57,8 @@ def render_intake_review(review):
         f'<h4>Rủi ro</h4>{entries(row["risks"])}'
         f'<h4>Dữ liệu cần xác nhận</h4>{entries(row["unknowns"])}'
         f'<h4>Kiểm chứng</h4>{entries(row["verification"])}'
-        for label, row in (('Ảnh hưởng kỹ thuật · ECC', review['impacts']['impact-code']),
-                           ('Ảnh hưởng yêu cầu · AI4RE', review['impacts']['impact-requirements']))
+        for label, row in (('Ảnh hưởng kỹ thuật', review['impacts']['impact-code']),
+                           ('Ảnh hưởng yêu cầu', review['impacts']['impact-requirements']))
     )
     return f'''
       <section id="review"><h2>Đánh giá trước khi lập kế hoạch</h2>
@@ -67,7 +67,7 @@ def render_intake_review(review):
         <p>Hồ sơ áp dụng hướng dẫn của {name} cho dữ liệu Lark.
            Kiểm tra native và đối chiếu codebase cần thực hiện trên dự án đích.</p>
         {impacts}
-        <h3>Phương án · ACE Assess</h3>{options}
+        <h3>Đánh giá phương án</h3>{options}
         <p>Độ phức tạp · {escape(assessment['complexity'])}</p>
         <p>Đề xuất {escape(assessment['recommended'])} · {escape(assessment['reason'])}</p>
         <p>Phương án đã chọn <strong>{escape(selected['id'])} · {escape(selected['title'])}</strong></p>

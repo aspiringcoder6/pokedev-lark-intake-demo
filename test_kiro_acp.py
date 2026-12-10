@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 assert sys.argv[1:] == ['--agent-engine=v3']
-assert 'LARK_APP_SECRET' not in os.environ and 'GITHUB_TOKEN' not in os.environ
+assert not {'LARK_APP_SECRET', 'GITHUB_TOKEN', 'GITHUB_WRITE_TOKEN'} & os.environ.keys()
 agent = json.loads(Path('.kiro/agents/intake-dossier.json').read_text(encoding='utf-8'))
 assert agent['tools'] == [] and agent['includeMcpJson'] is False
 
@@ -81,6 +81,7 @@ class IntakeAcpTest(unittest.TestCase):
 
         with patch.object(kiro_runner, 'TemporaryDirectory', make_agent_workspace), patch.dict(os.environ, {
             'KIRO_API_KEY': '', 'LARK_APP_SECRET': 'fixture-only', 'GITHUB_TOKEN': 'fixture-only',
+            'GITHUB_WRITE_TOKEN': 'fixture-only',
         }):
             intake.analyze(store.claim('kiro', False, None))
         return store.detail(request_id), store.report(request_id)
