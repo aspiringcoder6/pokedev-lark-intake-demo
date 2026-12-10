@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Đăng nhập Admin · Intake Desk</title>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/admin-login.js" defer></script>
+</head>
+<body class="admin-page">
+  <header class="topbar"><div class="shell topbar-inner">
+    <a class="brand" href="/"><span class="brandmark" aria-hidden="true"></span>Intake Desk</a>
+    <a class="secondary" href="/">Về dashboard</a>
+  </div></header>
+  <main class="shell login-shell">
+    <section class="panel login-panel" aria-labelledby="login-title">
+      <div class="login-heading"><h1 id="login-title">Đăng nhập Admin</h1><p>Dùng tài khoản được cấu hình để quản lý quyền người yêu cầu.</p></div>
+      <form id="admin-login-form">
+        <label for="admin-username">Tài khoản</label>
+        <input id="admin-username" name="taikhoan" autocomplete="username" required maxlength="128" autofocus>
+        <label for="admin-password">Mật khẩu</label>
+        <input id="admin-password" name="matkhau" type="password" autocomplete="current-password" required maxlength="1024">
+        <p id="login-error" class="error" role="status" hidden></p>
+        <button id="login-submit" type="submit" class="primary" disabled>Đăng nhập</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

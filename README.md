@@ -133,6 +133,24 @@ Bot kèm link HTML theo cổng dashboard đang chạy. Link local mở được 
 
 Người có link có thể đọc hồ sơ demo. Dùng tin nhắn thử nếu phục vụ hồ sơ qua một địa chỉ công khai. Có thể tải file HTML để xem độc lập với app.
 
+### Admin: quyền theo người yêu cầu Lark
+
+Người dùng gửi tin nhắn `@bot /ghidanh` trong nhóm Lark để ghi danh vào Admin. Lệnh này chỉ lưu danh tính, không tạo hồ sơ, không gọi Kiro và không chuẩn bị repo/workspace. Gửi lại lệnh cập nhật tên mà không xóa quyền đã lưu. User đã mở yêu cầu trước đó vẫn xuất hiện như trước.
+
+App dùng `open_id` gọi API Contact lấy tên Lark, hiển thị tên cùng Open ID trên Admin. Cần bật quyền lấy thông tin cơ bản người dùng (`contact:user.base:readonly`) và cấp phạm vi truy cập Contact phù hợp trong Lark Developer Console theo yêu cầu API Get user. Nếu chưa có quyền hoặc Lark không trả tên, vẫn ghi danh bằng Open ID; sau khi cấp quyền có thể gửi lại `/ghidanh` để cập nhật tên.
+
+Nút **Admin** trên dashboard mở `/admin`. Trang này quản lý **allow list repo được ghi** cho từng người dùng. Tự nhập `owner/repo` hoặc chọn project từ danh sách gợi ý, thêm/bỏ repo rồi lưu. Quyền đọc luôn có toàn bộ repo; danh sách trống chỉ có nghĩa là chưa cấp quyền ghi repo nào. Backend dùng allow list để giới hạn repo agent được sửa và repo được commit/push/merge. Kiểm tra lại quyền trước các thao tác ghi. Không dùng allow list này để giới hạn quyền đọc.
+
+Đăng nhập Admin bằng tài khoản cố định trong `.env`, có thể khai báo nhiều tài khoản:
+
+```dotenv
+ADMIN_ACCOUNTS=[{"taikhoan":"admin","matkhau":"thay-mat-khau"},{"taikhoan":"admin2","matkhau":"thay-mat-khau-khac"}]
+```
+
+Khởi động lại app sau khi sửa danh sách. Không cấu hình tài khoản thì không thể truy cập Admin. Trang Admin và các API xem/sửa quyền yêu cầu phiên đăng nhập; cookie có `HttpOnly`, `SameSite=Strict`. Phiên hết hạn sau 8 giờ, bị hủy khi đăng xuất hoặc khởi động lại app. Các tài khoản đều quản trị cùng trang quyền; dashboard thông thường vẫn mở như trước.
+
+Khi nhận yêu cầu Lark mới, app lưu người gửi theo `tenant_key` và `sender_id.open_id`. Admin hiển thị ID người đã mở yêu cầu, số yêu cầu và allow list quyền ghi đã lưu; reply trong thread ghi nhận người trả lời riêng, không đổi người mở yêu cầu. Những hồ sơ cũ chưa lưu danh tính không được tự gán cho người khác. Danh sách repo lấy từ cấu hình GitHub hiện có; trang Admin cùng phạm vi localhost với dashboard và không được phục vụ qua listener chỉ dành cho HTML báo cáo.
+
 ## Vòng đời dữ liệu
 
 `start_live.py` lưu sự kiện, hội thoại và hàng đợi trong `.runtime/intake-live.sqlite3`. Chế độ mô phỏng dùng `.runtime/intake.sqlite3`. Event ID và message ID chống xử lý lại cùng một tin. App tiếp tục hỏi đáp sau khi khởi động lại với cùng database. Hồ sơ cập nhật vẫn dùng cùng đường dẫn HTML. Nếu app dừng khi đang gửi, dashboard ghi nhận kết quả chưa xác nhận để đối chiếu với thread Lark.

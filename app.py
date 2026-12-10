@@ -12,13 +12,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from intake_workflow import IntakeQuestion, IntakeWorkflow
 from kiro_runner import KiroConversation, find_executable
 from lark_transport import COMMAND, EVENT_TYPE, MAX_MESSAGE, LarkTransport, ReplyRejected, normalize
 from report import render_lark_summary, render_report
 from utils.repo_workspace import RepoManager
+from utils.lark_permissions import PermissionConflict
+from utils.admin_auth import AdminAuth
 from utils.delivery_workflow import DeliveryWorkflow
 from utils.delivery_report import delivery_report
 from spec import SAMPLE, mock_spec, run_kiro, validate_clarifications, validate_spec
@@ -31,6 +33,12 @@ FILES = {
     '/': ('index.html', 'text/html'),
     '/app.css': ('app.css', 'text/css'),
     '/dashboard.js': ('dashboard.js', 'text/javascript'),
+    '/admin': ('admin.html', 'text/html'),
+    '/admin/': ('admin.html', 'text/html'),
+    '/admin.js': ('admin.js', 'text/javascript'),
+    '/admin.css': ('admin.css', 'text/css'),
+    '/admin/login': ('admin-login.html', 'text/html'),
+    '/admin-login.js': ('admin-login.js', 'text/javascript'),
 }
 REQUEST_ID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 
@@ -53,7 +61,7 @@ def load_env(path):
 
 class Intake:
     def __init__(self, store, engine, generate, lark=None, chat_id=None, public_base=None, dashboard_base=None,
-                 workflow=None, repositories=None, delivery=None):
+                 workflow=None, repositories=None, admin_auth=None, delivery=None):
         self.store = store
         self.engine = engine
         self.generate = generate
@@ -64,12 +72,17 @@ class Intake:
         self.workflow = workflow
         self.repositories = repositories
         self.delivery = delivery
+        self.admin_auth = admin_auth if admin_auth is not None else AdminAuth.from_env()
         self.wake = Event()
 
     def record(self, payload, source, app_id, chat_id):
         event = normalize(payload, app_id=app_id, chat_id=chat_id)
         if not event:
             return None
+        if event.get('registers_user'):
+            if source != 'lark':
+                return None
+            return self.register_lark_user(event)
         result = self.store.add(event, source, self.engine, require_thread=bool(self.repositories),
                                 auto_implement=bool(self.delivery))
         if result:
@@ -93,6 +106,28 @@ class Intake:
 
     def receive_lark(self, payload):
         return self.record(payload, 'lark', self.lark.app_id, self.chat_id)
+
+    def register_lark_user(self, event):
+        name = None
+        if event.get('sender_open_id') and event.get('tenant_key'):
+            try:
+                name = self.lark.user_name(event['sender_open_id'])
+            except Exception:
+                # A missing contact scope or unavailable API must not prevent registration.
+                pass
+        user = self.store.permissions.register(event, name)
+        if user:
+            text = 'Đã ghi danh. Admin có thể xem và cấu hình quyền repo cho bạn.'
+            if not name:
+                text += ' Chưa lấy được tên Lark; hiện hiển thị bằng Open ID.'
+        else:
+            text = 'Chưa ghi danh được vì sự kiện thiếu Open ID hoặc tenant của người gửi.'
+        key = str(uuid5(NAMESPACE_URL, f"lark-register:{event['chat_id']}:{event['message_id']}"))
+        try:
+            self.lark.reply(event['message_id'], key, text)
+        except Exception:
+            print('Lark: chưa xác nhận được tin trả lời ghi danh.', flush=True)
+        return user
 
     def analyze(self, job):
         request_id = job['id']
@@ -245,7 +280,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, _format, *_args):
         pass
 
-    def send(self, status, body, mime):
+    def send(self, status, body, mime, headers=None):
         data = body.encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', mime + '; charset=utf-8')
@@ -255,12 +290,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Robots-Tag', 'noindex, nofollow')
         self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         if self.command != 'HEAD':
             self.wfile.write(data)
 
-    def json(self, status, value):
-        self.send(status, json.dumps(value, ensure_ascii=False), 'application/json')
+    def json(self, status, value, headers=None):
+        self.send(status, json.dumps(value, ensure_ascii=False), 'application/json', headers)
+
+    def admin_user(self):
+        return self.intake.admin_auth.user(self.headers.get('Cookie'))
 
     def local_host(self):
         port = self.server.server_port
@@ -277,6 +317,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200 if html else 404, html or 'Hồ sơ chưa sẵn sàng.', 'text/html' if html else 'text/plain')
         if self.reports_only:
             return self.send(404, 'Không tìm thấy hồ sơ.', 'text/plain')
+        if path == '/api/admin/session':
+            user = self.admin_user()
+            return self.json(200, {'authenticated': user is not None, 'username': user,
+                                   'configured': self.intake.admin_auth.configured})
+        if path in {'/admin', '/admin/'} and not self.admin_user():
+            return self.send(302, '', 'text/plain', {'Location': '/admin/login'})
+        if path == '/admin/login' and self.admin_user():
+            return self.send(302, '', 'text/plain', {'Location': '/admin'})
+        if path.startswith('/api/admin/') and not self.admin_user():
+            return self.json(401, {'error': 'Cần đăng nhập Admin.'})
         if path in FILES:
             name, mime = FILES[path]
             return self.send(200, (ROOT / 'web' / name).read_text(encoding='utf-8'), mime)
@@ -287,6 +337,19 @@ class Handler(BaseHTTPRequestHandler):
                                    'share': bool(self.intake.public_base)})
         if path == '/api/sample':
             return self.json(200, {'message': SAMPLE})
+        if path == '/api/admin/users':
+            return self.json(200, store.permissions.users())
+        if path == '/api/admin/repositories':
+            if not self.intake.repositories:
+                return self.json(200, {'configured': False, 'repositories': []})
+            try:
+                return self.json(200, {'configured': True, 'repositories': self.intake.repositories.catalog()})
+            except ValueError as error:
+                return self.json(502, {'error': str(error)})
+        user = re.fullmatch(f'/api/admin/users/({REQUEST_ID})/permissions', path)
+        if user:
+            detail = store.permissions.get(user[1])
+            return self.json(200 if detail else 404, detail or {'error': 'Không tìm thấy người yêu cầu.'})
         match = re.fullmatch(f'/api/requests/({REQUEST_ID})', path)
         if match and (detail := store.detail(match[1])):
             if detail.pop('has_report'):
@@ -296,7 +359,38 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
+    def do_PUT(self):
+        match = re.fullmatch(f'/api/admin/users/({REQUEST_ID})/permissions', self.path)
+        if self.reports_only or not match:
+            return self.json(404, {'error': 'Không tìm thấy đường dẫn.'})
+        origin = self.headers.get('Origin')
+        if not self.local_host() or (origin and origin != f"http://{self.headers.get('Host')}"):
+            return self.json(403, {'error': 'Admin chỉ nhận yêu cầu cùng nguồn.'})
+        if not self.admin_user():
+            return self.json(401, {'error': 'Cần đăng nhập Admin.'})
+        if self.headers.get_content_type() != 'application/json':
+            return self.json(415, {'error': 'Cần nội dung application/json.'})
+        current = self.intake.store.permissions.get(match[1])
+        if not current:
+            return self.json(404, {'error': 'Không tìm thấy người yêu cầu.'})
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 65536:
+                return self.json(413, {'error': 'Kích thước cấu hình không hợp lệ.'})
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError('Cấu hình quyền phải là một đối tượng JSON.')
+            saved = self.intake.store.permissions.set(match[1], body.get('write_repositories'), body.get('version'))
+            return self.json(200, saved)
+        except PermissionConflict as error:
+            return self.json(409, {'error': str(error)})
+        except (ValueError, UnicodeError) as error:
+            return self.json(400, {'error': str(error) if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError)
+                                   else 'Nội dung cấu hình không hợp lệ.'})
+
     def do_POST(self):
+        if not self.reports_only and self.path in {'/api/admin/login', '/api/admin/logout'}:
+            return self.handle_admin_login()
         if self.reports_only or self.path != '/api/simulate':
             return self.json(404, {'error': 'Không tìm thấy đường dẫn.'})
         origin = self.headers.get('Origin')
@@ -321,6 +415,32 @@ class Handler(BaseHTTPRequestHandler):
         request_id = self.intake.simulate(text.strip())
         return self.json(202, {'id': request_id})
 
+    def handle_admin_login(self):
+        origin = self.headers.get('Origin')
+        if not self.local_host() or (origin and origin != f"http://{self.headers.get('Host')}"):
+            return self.json(403, {'error': 'Đăng nhập chỉ nhận yêu cầu cùng nguồn.'})
+        auth = self.intake.admin_auth
+        if self.path == '/api/admin/logout':
+            auth.logout(self.headers.get('Cookie'))
+            return self.json(200, {'ok': True}, {'Set-Cookie': auth.cookie()})
+        if not auth.configured:
+            return self.json(503, {'error': 'Chưa cấu hình tài khoản Admin trong ADMIN_ACCOUNTS.'})
+        if self.headers.get_content_type() != 'application/json':
+            return self.json(415, {'error': 'Cần nội dung application/json.'})
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 8192:
+                return self.json(413, {'error': 'Kích thước thông tin đăng nhập không hợp lệ.'})
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                return self.json(400, {'error': 'Thông tin đăng nhập không hợp lệ.'})
+            token = auth.login(body.get('taikhoan'), body.get('matkhau'))
+        except (ValueError, UnicodeError):
+            return self.json(400, {'error': 'Thông tin đăng nhập không hợp lệ.'})
+        if not token:
+            return self.json(401, {'error': 'Tài khoản hoặc mật khẩu không đúng.'})
+        return self.json(200, {'username': auth.user(auth.cookie(token))}, {'Set-Cookie': auth.cookie(token)})
+
 
 class LocalServer(ThreadingHTTPServer):
     def server_bind(self):
@@ -342,6 +462,10 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.workers <= 32:
         parser.error('--workers phải từ 1 đến 32.')
+    try:
+        admin_auth = AdminAuth.from_env()
+    except ValueError as error:
+        parser.error(str(error))
 
     try:
         configure_agent()
@@ -390,7 +514,7 @@ def main():
                 parser.error(str(error))
         delivery = DeliveryWorkflow(executable, repositories.github, store.permissions) if repositories else None
         intake = Intake(store, args.engine, generate, lark=lark, chat_id=chat_id, public_base=public_base,
-                        workflow=workflow, repositories=repositories, delivery=delivery)
+                        workflow=workflow, repositories=repositories, admin_auth=admin_auth, delivery=delivery)
         with LocalServer(('127.0.0.1', args.port), partial(Handler, intake=intake)) as dashboard:
             intake.dashboard_base = f'http://127.0.0.1:{dashboard.server_port}'
             if public_base:

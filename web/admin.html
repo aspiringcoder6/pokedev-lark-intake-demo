@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quyền người yêu cầu · Intake Desk</title>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body class="admin-page">
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="/"><span class="brandmark" aria-hidden="true"></span>Intake Desk</a>
+      <div class="admin-nav"><span class="mode" id="admin-account">Admin</span><button class="secondary" type="button" id="admin-logout">Đăng xuất</button></div>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="page-heading">
+      <div><h1>Quyền người yêu cầu</h1><p>Quản lý allow list repo được ghi theo người gửi yêu cầu từ Lark.</p></div>
+      <a class="secondary" href="/">← Về dashboard</a>
+    </div>
+    <p id="admin-error" class="error" role="status" hidden></p>
+    <p id="legacy-note" class="admin-note" hidden></p>
+    <div class="admin-layout">
+      <section class="panel" aria-labelledby="users-title">
+        <header class="panel-heading"><h2 id="users-title">Người yêu cầu từ Lark</h2><button class="text-button" type="button" id="refresh-users">Tải lại</button></header>
+        <div id="users"><p class="empty-state">Đang tải người yêu cầu…</p></div>
+      </section>
+      <section class="panel" aria-labelledby="permissions-title">
+        <header class="panel-heading"><h2 id="permissions-title">Allow list quyền ghi</h2><span class="permission-caption">Quyền đọc: toàn bộ repo</span></header>
+        <div id="permission-empty" class="empty-state">Chọn một người yêu cầu để xem và sửa quyền.</div>
+        <form id="permission-form" hidden>
+          <div class="requester-summary">
+            <strong id="requester-name"></strong>
+            <dl class="ids"><dt>Open ID</dt><dd><code id="requester-open-id"></code></dd><dt>Tenant</dt><dd><code id="requester-tenant"></code></dd></dl>
+          </div>
+          <p id="repository-note" class="admin-note" hidden></p>
+          <div class="repository-editor">
+            <label for="write-repository">Thêm repo được phép ghi</label>
+            <div class="repository-add">
+              <input id="write-repository" type="text" list="repository-options" placeholder="owner/project" maxlength="250" autocomplete="off" aria-describedby="repository-help">
+              <datalist id="repository-options"></datalist>
+              <button class="secondary" type="button" id="add-repository">Thêm</button>
+            </div>
+            <p id="repository-help">Tự nhập owner/repo hoặc chọn project từ danh sách.</p>
+          </div>
+          <div class="permission-table-wrap">
+            <table class="permission-table">
+              <thead><tr><th scope="col">Repo được phép ghi</th><th scope="col">Thao tác</th></tr></thead>
+              <tbody id="permission-rows"></tbody>
+            </table>
+          </div>
+          <p class="permission-help">Chỉ các repo trong allow list được cấp quyền ghi. Quyền đọc luôn có toàn bộ repo, kể cả khi danh sách này trống.</p>
+          <footer class="permission-actions">
+            <p id="save-status" role="status" aria-live="polite"></p>
+            <button class="primary" type="submit" id="save-permissions" disabled>Lưu thay đổi</button>
+          </footer>
+        </form>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

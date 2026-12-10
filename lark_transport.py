@@ -3,6 +3,7 @@ import re
 
 
 COMMAND = '/yeucau'
+REGISTER_COMMAND = '/ghidanh'
 EVENT_TYPE = 'im.message.receive_v1'
 MAX_MESSAGE = 4000
 
@@ -33,13 +34,14 @@ def normalize(payload, *, app_id, chat_id):
     text = re.sub(r'^(?:@_user_\d+\s*)+', '', text.strip())
     parts = text.split(maxsplit=1)
     starts_request = bool(parts and parts[0] == COMMAND)
+    registers_user = text == REGISTER_COMMAND
     if starts_request:
         text = parts[1].strip() if len(parts) == 2 else ''
     parent_id, root_id, thread_id = (
         value if isinstance(value, str) and value else None
         for value in (message.get(key) for key in ('parent_id', 'root_id', 'thread_id'))
     )
-    if not text or len(text) > MAX_MESSAGE or not (starts_request or parent_id or root_id or thread_id):
+    if not text or len(text) > MAX_MESSAGE or not (starts_request or registers_user or parent_id or root_id or thread_id):
         return None
     try:
         text.encode('utf-8')
@@ -53,6 +55,7 @@ def normalize(payload, *, app_id, chat_id):
         'event_id': event_id if isinstance(event_id, str) and event_id else message_id,
         'message_id': message_id, 'chat_id': message_chat, 'message': text,
         'starts_request': starts_request, 'parent_id': parent_id, 'root_id': root_id, 'thread_id': thread_id,
+        'registers_user': registers_user,
         'sender_open_id': open_id if isinstance(open_id, str) and 0 < len(open_id) <= 256 else None,
         'tenant_key': tenant_key if isinstance(tenant_key, str) and 0 < len(tenant_key) <= 256 else None,
     }
@@ -72,6 +75,18 @@ class LarkTransport:
         self.state = 'waiting'
         self.client = (sdk.Client.builder().app_id(app_id).app_secret(secret)
                        .domain(sdk.LARK_DOMAIN).timeout(10).log_level(sdk.LogLevel.CRITICAL).build())
+
+    def user_name(self, open_id):
+        from lark_oapi.api.contact.v3 import GetUserRequest
+
+        result = self.client.contact.v3.user.get(
+            GetUserRequest.builder().user_id(open_id).user_id_type('open_id').build()
+        )
+        if not result.success():
+            return None
+        user = getattr(result.data, 'user', None)
+        name = getattr(user, 'name', None) or getattr(user, 'en_name', None)
+        return name.strip() if isinstance(name, str) and name.strip() else None
 
     def listen(self, ingest):
         sdk = self.sdk

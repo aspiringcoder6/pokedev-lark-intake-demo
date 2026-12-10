@@ -1,0 +1,46 @@
+.admin-page { min-width: 360px; }
+.admin-nav { display: flex; align-items: center; gap: 10px; }
+.login-shell { display: grid; place-items: start center; padding-top: 64px; padding-bottom: 40px; }
+.login-panel { width: min(100%, 440px); padding: 30px; }
+.login-heading h1 { font-size: 30px; }
+.login-heading p { color: var(--muted); font-size: 13px; margin-top: 10px; }
+#admin-login-form { margin-top: 25px; }
+#admin-login-form label { display: block; font-size: 13px; font-weight: 650; margin-bottom: 7px; }
+#admin-login-form input { display: block; width: 100%; min-height: 43px; border: 1px solid #aaa; border-radius: 7px; padding: 9px 11px; font: inherit; margin-bottom: 18px; }
+#admin-login-form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#login-submit { width: 100%; margin-top: 5px; }
+.admin-layout { display: grid; grid-template-columns: minmax(280px, .75fr) minmax(0, 1.5fr); gap: 18px; align-items: start; padding-bottom: 40px; }
+.admin-note { color: var(--muted); font-size: 13px; margin-bottom: 15px; }
+.permission-caption { color: var(--muted); font-size: 12px; }
+.admin-user-list { list-style: none; margin: 0; padding: 7px; max-height: 620px; overflow: auto; }
+.admin-user-list button { display: block; width: 100%; padding: 12px; text-align: left; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--fg); }
+.admin-user-list button:hover { background: var(--surface); }
+.admin-user-list button[aria-pressed='true'] { background: var(--accent-soft); border-color: var(--accent-line); box-shadow: inset 2px 0 var(--accent); }
+.admin-user-list strong { display: block; font-size: 13px; overflow-wrap: anywhere; }
+.admin-user-list small { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+.requester-summary { padding: 17px 18px; border-bottom: 1px solid var(--line); }
+.requester-summary > strong { font-size: 15px; overflow-wrap: anywhere; }
+.requester-summary .ids { font-size: 12px; color: var(--muted); margin-top: 8px; }
+#repository-note { margin: 14px 18px 0; }
+.repository-editor { padding: 16px 18px 0; }
+.repository-editor label { display: block; font-size: 13px; font-weight: 650; margin-bottom: 8px; }
+.repository-add { display: flex; gap: 9px; }
+.repository-add input { min-width: 0; flex: 1; min-height: 40px; font: inherit; border: 1px solid #aaa; border-radius: 7px; padding: 8px 10px; }
+.repository-add input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#repository-help { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.permission-table-wrap { overflow-x: auto; padding: 0 18px; }
+.permission-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.permission-table th { text-align: left; color: var(--muted); font-size: 12px; font-weight: 650; padding: 14px 0 9px; border-bottom: 1px solid var(--line); }
+.permission-table td { padding: 13px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.permission-table th:last-child, .permission-table td:last-child { width: 180px; padding-left: 18px; }
+.permission-table td strong { display: block; font-weight: 650; overflow-wrap: anywhere; }
+.permission-table td small { display: block; color: var(--muted); margin-top: 3px; }
+.permission-help { color: var(--muted); font-size: 12px; padding: 12px 18px; }
+.permission-actions { display: flex; justify-content: space-between; align-items: center; gap: 15px; padding: 14px 18px; border-top: 1px solid var(--line); }
+#save-status { font-size: 13px; color: var(--green); }
+#save-status.error { color: var(--red); margin: 0; }
+@media (max-width: 900px) {
+  .admin-layout { grid-template-columns: 1fr; }
+  .admin-page .page-heading { align-items: start; flex-wrap: wrap; }
+  .admin-page h1 { font-size: 32px; }
+}
