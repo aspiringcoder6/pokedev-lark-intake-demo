@@ -1,15 +1,16 @@
 # Intake Desk
 
-Demo tiếp nhận yêu cầu từ một nhóm Lark. Bot làm rõ yêu cầu trong thread rồi gửi bản tóm tắt hồ sơ và kế hoạch thực hiện. Dashboard hiển thị tin nguồn, hội thoại, các bước xử lý và trang HTML.
+Demo tiếp nhận yêu cầu từ một nhóm Lark. Bot làm rõ yêu cầu trong thread, lập kế hoạch, triển khai từng task, review và xử lý PR/merge theo quyền của người tạo hồ sơ. Dashboard hiển thị tin nguồn, hội thoại, các bước xử lý và trang HTML.
 
-Repo đóng gói client Kiro ACP, giao diện và các mẫu phân tích dùng trong demo. Có thể chạy trực tiếp từ thư mục này.
+Repo chứa orchestrator, giao diện và tài liệu phân tích. Dịch vụ chạy Kiro nằm trong repo runner riêng.
 
 Các util mới cho GitHub và workspace nằm trong package `utils/`:
 
 ```text
 utils/
   github_auth.py      # GitHub App và token đọc/ghi
-  repo_workspace.py   # main dùng chung, CodeGraph và workspace thread
+  repo_workspace.py   # Service Catalog và checkout riêng theo thread
+  lark_permissions.py # danh tính người yêu cầu và cấu hình quyền repo
 ```
 
 Chạy util bằng `python -m utils.<module>` từ thư mục dự án. Các module cũ giữ nguyên vị trí ở gốc dự án.
@@ -26,7 +27,7 @@ Mở [dashboard](http://127.0.0.1:4317/), chọn **Gửi sự kiện thử → �
 
 ## Thử Kiro qua runner
 
-Orchestrator giao lượt Kiro qua WebSocket. Runner chạy Kiro headless bằng `KIRO_API_KEY`, đính kèm đúng skill của lượt . Với hồ sơ Lark, kết quả được gửi qua MCP `intake/report_decision`. Orchestrator xác thực kết quả và điều phối các bước tiếp theo. Dùng Docker Compose để thử luồng hồ sơ qua runner.
+Orchestrator giao lượt Kiro qua WebSocket. Runner chạy Kiro headless bằng `KIRO_API_KEY`, đính kèm đúng skill của lượt . Với hồ sơ Lark, kết quả được gửi qua MCP `intake/report_decision`. Orchestrator xác thực kết quả và điều phối các bước tiếp theo. Dùng Compose ở phần Service Catalog để thử cả luồng hồ sơ và cập nhật catalog.
 
 ## Thử hai container orchestrator và runner
 
@@ -49,7 +50,7 @@ Orchestrator tự tạo runner, đợi callback `ready` và WebSocket, gửi `pr
    Copy-Item .env.example .env
    ```
 
-3. Cấu hình GitHub App và đặt đường dẫn PEM trong `CATALOG_GITHUB_APP_PEM_FILE`. Khởi động [dashboard live](http://127.0.0.1:4319/) từ checkout orchestrator.
+3. Cấu hình GitHub App và đường dẫn PEM như phần Service Catalog. Khởi động [dashboard live](http://127.0.0.1:4319/) từ checkout orchestrator.
 
    ```powershell
    docker build -t pokedev-agent-runner:pilot ../pokedev-agent-runner
@@ -58,8 +59,8 @@ Orchestrator tự tạo runner, đợi callback `ready` và WebSocket, gửi `pr
 
 4. Trong Lark Developer Console, chọn **Receive events through long connection** và thêm event `im.message.receive_v1` trong **Events & Callbacks**. Phát hành phiên bản của bot và thêm bot vào nhóm đã cấu hình. [Thiết lập nhận và gửi sự kiện Lark](https://open.larksuite.com/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide/event-subscriptions/faq)
 5. Trong nhóm, gửi `@TênBot /yeucau CLB cần một trang đăng ký lịch trực theo tuần...` để mở yêu cầu. Nêu đây là chức năng mới hay thay đổi chức năng hiện có và mô tả hiện trạng nếu liên quan.
-6. Trả lời các câu làm rõ trong thread và @mention bot. Sau các vòng hỏi, bot đưa nội dung hồ sơ để bạn xác nhận bằng `/chot`. Nếu tin đầu đã đủ thông tin, workflow hiện tại chuyển thẳng sang phân tích và phương án.
-7. Bot gửi các phương án thiết kế vào thread. @mention bot và gửi `/chon A` (hoặc B/C trong danh sách hiện tại) để lập kế hoạch. Bot trả tóm tắt và link HTML. Trả lời bằng nội dung bổ sung nếu cần điều chỉnh.
+6. Trả lời câu hỏi làm rõ trong đúng thread và @mention bot. Khi bot đưa các phương án thiết kế, gửi `/chon A` hoặc mã tương ứng để tiếp tục lập kế hoạch.
+7. Bot gửi tiến độ và link HTML. Nếu cần approve trước merge, người tạo hồ sơ @mention bot và gửi `/chot` tại điểm chờ đó. Hồ sơ cũ và chế độ chỉ lập kế hoạch giữ các cổng xác nhận/lựa chọn trước đây để tương thích.
 
 Mỗi yêu cầu chỉ thuộc một thread Lark, mỗi thread chỉ có một hồ sơ. Gửi `/yeucau` bằng tin mới ngoài thread để mở yêu cầu; lệnh này bên trong thread bị bỏ qua. Các tin bổ sung, `/chot` và `/chon` chỉ xử lý cho hồ sơ gắn với thread đó. App lưu liên kết theo nhóm và thread trong SQLite, giữ nguyên sau khi khởi động lại và bỏ qua tin có ID mâu thuẫn giữa các hồ sơ. Nội dung bổ sung vẫn được xem là điều chỉnh hồ sơ hiện tại; app không tự tách yêu cầu mới bằng AI.
 
@@ -72,18 +73,18 @@ Mỗi yêu cầu chỉ thuộc một thread Lark, mỗi thread chỉ có một h
 
 ### Skill local và chọn chủ động theo bước
 
-Các package nằm trong `.kiro/skills/<name>/`, gồm 16 skill đã chọn và `grilling` được liệt kê trực tiếp cùng `grill-me` trong config. Các command Spec Kit được đóng gói thành skill riêng. Có thể sửa nội dung skill trực tiếp; lượt gọi tiếp theo sẽ đọc bản mới.
+Các package nằm trong `.kiro/skills/<name>/`; `grilling` được liệt kê trực tiếp cùng `grill-me` trong config. Phần triển khai bổ sung `test-driven-development`, `verification-before-completion` và `receiving-code-review` từ Superpowers, kèm license. Các command Spec Kit được đóng gói thành skill riêng. Có thể sửa nội dung skill trực tiếp; lượt gọi tiếp theo sẽ đọc bản mới.
 
 `skill-steps.json` có hai phần:
 
-- `steps`: danh sách skill và instruction cho từng bước `clarify`, `specify`, `design`, `tasks`, `test_plan`, `review_plan`.
+- `steps`: danh sách skill và instruction cho từng bước `clarify`, `specify`, `design`, `tasks`, `test_plan`, `review_plan`, `task_plans`, `implement`, `fix_task`, `review_task`, `review_pr`.
 - `bindings`: gắn các lượt model hiện tại (`routing`, `specification`, `impact-code`, `impact-requirements`, `options`, `planning`) vào một hoặc nhiều bước trên.
 
 Backend chọn skill **trước mỗi lần gọi**, nạp trực tiếp Markdown của các package đã chọn vào prompt và gắn các URI `skill://` tương ứng vào profile runtime. Khi resume session, lịch sử cũ vẫn còn; prompt mới chỉ định nhóm skill đang áp dụng. Thay đổi danh sách trong JSON có hiệu lực ở lượt tiếp theo, không cần sửa Python hay khởi động lại app.
 
-Mỗi lần khởi động `app.py` (kể cả qua `start_live.py`), app tự tạo hoặc cập nhật `.kiro/agents/intake-dossier.json` theo config mới nhất. App đồng bộ danh sách skill, bỏ các skill đã gỡ khỏi config và giữ các thiết lập profile khác. Không cần chạy lệnh cấu hình riêng. Profile local dùng được ở lần mở phiên Kiro tiếp theo. App tự sinh profile riêng trong workspace của từng hồ sơ với resources của đúng lượt gọi. Demo vẫn dùng skill để phân tích và trả JSON; việc cài skill không tự cài CLI Spec Kit/OpenSpec hoặc bật thực thi native, sửa code, hook hay subagent.
+Mỗi lần khởi động `app.py` (kể cả qua `start_live.py`), app tự tạo hoặc cập nhật `.kiro/agents/intake-dossier.json` theo config mới nhất. App đồng bộ danh sách skill, bỏ các skill đã gỡ khỏi config và giữ các thiết lập profile khác. Không cần chạy lệnh cấu hình riêng. Profile local dùng được ở lần mở phiên Kiro tiếp theo. App tự sinh profile riêng trong workspace của từng hồ sơ với resources của đúng lượt gọi. Agent phân tích vẫn chỉ trả JSON. Backend tạo profile triển khai/review riêng theo từng lượt; không cho agent tự điều phối subagent hoặc tự push/merge.
 
-Profile lập hồ sơ giữ công cụ tắt và nhận context CodeGraph. Sau khi có tài liệu, backend tạo profile triển khai và reviewer riêng: giới hạn repo được sửa theo allow list, lưu kết quả kiểm tra và điều phối commit/push/PR/merge.
+Profile lập hồ sơ nhận mô tả repo từ Service Catalog. Profile triển khai được đọc workspace, sửa các repo được cấp và chạy đúng lệnh kiểm tra đã khai báo; reviewer dùng profile chỉ đọc và session riêng. Git commit/push, tạo PR và merge do backend thực hiện. Tài liệu task, bằng chứng kiểm tra, review và PR được bổ sung vào HTML hiện có.
 
 ### GitHub App và hai util token
 
@@ -100,15 +101,15 @@ Có thể kiểm tra hai util bằng các lệnh dưới đây; mặc định ch
 
 Nếu cần xuất token để dùng riêng, thêm `--output .env.github-read` hoặc `--output .env.github-write`. Util chỉ tạo file mới và không ghi đè `.env` đang có.
 
-Hai util token đọc/ghi hiện có giữ nguyên. Backend giữ token contents:write và pull_requests:write theo từng repo trong allow list để push, tạo và merge PR. Kiro nhận token đọc và sửa code trong workspace thread. `GITHUB_REPOSITORIES` bên dưới chọn repo được cache, không thu hẹp quyền token.
+Kiro nhận `GITHUB_TOKEN` có `contents:read` trong phạm vi GitHub App installation và sửa code trong workspace riêng của thread. Backend giữ token `contents:write` và `pull_requests:write` theo từng repo được phép để push, tạo và merge PR. `GITHUB_REPOSITORIES` giới hạn danh sách ứng viên trong Service Catalog, còn việc cấp quyền ghi dùng allow list của người tạo hồ sơ.
 
 ### Bàn giao kết quả agent qua một tool MCP
 
 Trong luồng Lark, backend cung cấp đúng một tool: `intake/report_decision(lark_thread_id, decision)`. `decision` chứa object theo mẫu của bước đang chạy: chọn repo, routing, specification/câu hỏi làm rõ, hai báo cáo ảnh hưởng, phương án, plan tổng thể, plan task, triển khai/sửa task và review task/PR. Backend đăng ký lượt gọi vào bảng `agent_invocations` trước khi gọi Kiro, gồm hồ sơ, thread, bước, task/lượt review và trạng thái. Agent không truyền bước và không quyết định bước tiếp theo.
 
-Tool kiểm tra thread theo lượt được cấp, validate dữ liệu theo bước lưu trong DB rồi lưu quyết định. Payload sai được trả lỗi để agent sửa và gọi lại. Gửi lại cùng quyết định trong lượt đó không ghi thêm; gửi quyết định khác sau khi đã nhận bị từ chối. Các thread có kênh riêng và xử lý song song. Hết lượt, kênh bị đóng. Chỉ kết quả tool được chấp nhận mới dùng để tiếp tục workflow; văn bản trả lời cuối của Kiro không được dùng thay thế. Nếu agent kết thúc mà chưa gọi tool hợp lệ thì bước thất bại. Giao thức này dùng cho cả ACP và headless; chế độ mô phỏng không có thread Lark vẫn dùng đầu ra JSON cũ.
+Tool kiểm tra thread theo lượt được cấp, validate dữ liệu theo bước lưu trong DB rồi lưu quyết định. Payload sai được trả lỗi để agent sửa và gọi lại. Gửi lại cùng quyết định trong lượt đó không ghi thêm; gửi quyết định khác sau khi đã nhận bị từ chối. Các thread có kênh riêng và xử lý song song. Hết lượt, kênh bị đóng. Chỉ kết quả tool được chấp nhận mới dùng để tiếp tục workflow; văn bản trả lời cuối của Kiro không được dùng thay thế. Nếu agent kết thúc mà chưa gọi tool hợp lệ thì bước thất bại. Runner dùng Kiro headless; chế độ mô phỏng không có thread Lark vẫn dùng đầu ra JSON cũ.
 
-Backend chạy listener localhost trong thời gian gọi agent, MCP adapter stdio nằm ở `utils/agent_decision_mcp.py`. URL và khóa của lượt gọi được truyền qua môi trường tiến trình; profile chỉ chứa tên biến, không lưu khóa vào file. `/chot` và approve từ người dùng vẫn do backend nhận từ Lark và kiểm tra người tạo hồ sơ.
+Runner chạy MCP adapter stdio từ `runner/agent_decision_mcp.py` và gửi kết quả về endpoint điều khiển riêng của orchestrator. URL và khóa của lượt gọi được truyền qua môi trường tiến trình. Profile chứa tên biến. `/chot` và approve từ người dùng vẫn do backend nhận từ Lark và kiểm tra người tạo hồ sơ.
 
 ### Đánh giá sau plan: có nên triển khai ngay
 
@@ -116,28 +117,33 @@ Trước plan chi tiết task, bước `implementation_readiness` đọc specifi
 
 Kết quả đi qua cùng tool `report_decision`, gồm `domain` và `tech`, mỗi phần có `implement_now`, `reason`, `scope`, `prerequisites`. Backend chỉ chuyển sang plan task khi cả hai đồng ý và không còn prerequisite. Nếu một bên đề xuất chưa làm ngay, xuất hồ sơ/plan cùng đánh giá trong HTML và thông báo Lark; lưu outcome `deferred`, không sửa code hoặc tạo PR. Kết quả được lưu để không đánh giá lại khi tiếp tục cùng lượt. Hồ sơ đã bắt đầu các task tiếp tục từ task đang dở.
 
-### Main dùng chung, CodeGraph và workspace Lark
+### Service Catalog và workspace Lark
 
-Khi có cấu hình GitHub App và chạy Lark, backend bật luồng repository. Cài dependency Python và CodeGraph local:
+Khi chạy Lark với GitHub App, app đọc Service Catalog từ `SERVICE_CATALOG_PATH`, mặc định là `.runtime/service-catalog.json`. Dùng [file mẫu](service-catalog.example.json) nếu muốn khai báo tay. Mỗi repo có tên `owner/repo`, mô tả, chức năng (`features`) và luồng chính (`flows`). GitHub App phải truy cập được repo trong catalog. Có thể dùng `GITHUB_REPOSITORIES` để giới hạn tập ứng viên. Chạy `python -m utils.repo_workspace` để kiểm tra catalog.
+
+**Cập nhật qua Lark.** Trong Admin, cấp **Cập nhật Service Catalog** cho người dùng. Sau đó người đó chỉ gửi `@bot /updateCatalog`. Orchestrator tạo runner cho lượt update, agent đọc repo và gọi tool MCP `catalog/update_catalog`. Backend xác thực rồi ghi catalog. Khi một lượt đang chạy, bot trả báo bận ngay. Luồng này không dùng hàng đợi hồ sơ. `GITHUB_REPOSITORIES` giới hạn repo được quét khi có cấu hình. Nếu quá trình đọc hoặc kiểm tra thất bại, app giữ catalog cũ. Lượt chọn repo mới đọc catalog đã ghi, còn hồ sơ đã chọn repo giữ dữ liệu đã lưu.
+
+Để thử luồng live với runner Docker, build image runner như hướng dẫn pilot. Cấu hình Lark, GitHub App và `KIRO_API_KEY` trong `.env`, rồi cung cấp đường dẫn PEM cho Compose qua `CATALOG_GITHUB_APP_PEM_FILE`:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-npm.cmd install --prefix .runtime/codegraph @colbymchenry/codegraph@1.6.7 --no-audit --no-fund
+docker compose --env-file .env -f runner/infrastructure/compose.catalog.yaml up --build
 ```
 
-Mặc định app phát hiện repo có thể truy cập bằng installation. Có thể đặt `GITHUB_REPOSITORIES=owner/repo1,owner/repo2` để chọn các repo cần duy trì. Các repo dùng nhánh `main`; repo không có nhánh này sẽ báo lỗi. CodeGraph được tìm trong `PATH`, `CODEGRAPH_CLI_PATH` hoặc bản npm local ở trên.
+Compose chạy adapter Docker để thử. SQLite và catalog nằm trong `.runtime/catalog-orchestrator`. Checkout nằm trong volume workspace và mỗi runner chỉ gắn thư mục hồ sơ của mình. Dừng listener Lark cũ trước khi bật cùng bot. Dashboard/Admin ở `127.0.0.1:4319`. Chỉ orchestrator có Docker socket. Runner cập nhật catalog dùng token GitHub chỉ đọc và workspace tạm.
 
-Luồng đầu thread: nhận `/yeucau` → nếu chưa có `thread_id`, gửi tin nhận yêu cầu để lấy ID → cập nhật các main và đồng bộ CodeGraph → Kiro chọn repo từ mô tả và bằng chứng graph → copy repo local và index sang workspace thread. Bản copy không clone/fetch từ remote. Mỗi repo main có khóa riêng để việc cập nhật, truy vấn graph và copy không chồng lên nhau. Backend truy vấn lại graph trong workspace theo nội dung yêu cầu/hồ sơ ở các bước phân tích.
+Khi chuyển hồ sơ đang dở từ cấu hình cũ, chuyển cả checkout theo thread, gồm `.git` và file chưa commit, sang volume workspace. Backend đối chiếu commit gốc trước khi cập nhật đường dẫn đã lưu. Phiên Kiro local cũ có thể tạo lại từ hội thoại và checkpoint của hồ sơ.
+
+Khi nhận `/yeucau`, orchestrator gửi catalog hiện tại trong trường `candidates` qua WebSocket. Sau khi xác thực lựa chọn từ MCP, orchestrator clone các repo đã chọn vào workspace của hồ sơ. Các lượt phân tích, triển khai, review và lệnh kiểm tra dùng workspace đó trên cùng runner. Quyền ghi GitHub và quyết định PR/merge thuộc orchestrator. File JSON là nguồn Service Catalog hiện tại. MCP Gateway là phần tích hợp sau.
+
 
 ```text
-.runtime/repos/
-  main/<owner>/<repo>/                         # bản main theo dõi remote
+/app/workspaces/
   threads/<chat_id>/<thread_id>/
-    workspace.json                            # repo đã chọn và commit đã copy
-    repos/<owner>/<repo>/                      # bản copy riêng, dùng lại ở các lượt sau
+    workspace.json                            # repo đã chọn và commit gốc
+    repos/<owner>/<repo>/                      # checkout riêng, dùng lại ở các lượt sau
 ```
 
-Có thể đổi thư mục gốc bằng `REPOSITORY_ROOT`. Main chỉ được cập nhật ở lần chuẩn bị đầu thread, không cập nhật lại vì mỗi lần @bot. Workspace giữ phiên bản đã copy; index được sao lưu qua SQLite backup, không copy thô database đang mở. Nếu cần chuẩn bị main/index trước khi nhận yêu cầu, chạy `python -m utils.repo_workspace` trong môi trường đã cấu hình.
+Có thể đổi thư mục gốc bằng `REPOSITORY_ROOT`. Hồ sơ đã có manifest tiếp tục từ checkout hiện tại. Các thư mục `main` và index từ lần chạy cũ vẫn nằm trên đĩa cho tới khi được dọn riêng.
 
 ### Link HTML trong Lark
 
@@ -171,7 +177,7 @@ Khi nhận yêu cầu Lark mới, app lưu người gửi theo `tenant_key` và 
 
 Mặc định có 4 worker (`INTAKE_WORKERS` hoặc `app.py --workers`). Các thread khác nhau được xử lý đồng thời; mỗi hồ sơ/thread chỉ có một lượt đang chạy. Tin đến giữa lượt được lưu chờ, không mở thêm lượt Kiro chạy chồng. Tin nhận yêu cầu, câu hỏi và kết quả được gửi tuần tự trong cùng thread.
 
-Schema vẫn có 5 bảng: `requests`, `steps`, `lark_turns`, `lark_skill_gates`, `kiro_sessions`. `requests.workflow_json` lưu bước và kết quả để tiếp tục, mốc input đã dùng và cache kết quả model hợp lệ. `processed_sequence`, `claimed_sequence` và `in_flight` quản lý tin chờ và lượt đang chạy. Các đầu vào giữ nguyên: mở yêu cầu, trả lời câu hỏi, `/chot`, `/chon A`, chỉnh nội dung tại điểm chờ hoặc sau báo cáo. Chỉnh hồ sơ sử dụng nội dung đã có và nhánh đã chọn để rà lại hồ sơ; kết quả phân tích/phương án/kế hoạch sau đó được tạo lại từ hồ sơ đã xác nhận. Không thêm luồng chat hoặc lệnh hỏi tiến độ.
+Schema gồm `requests`, `steps`, `lark_turns`, `lark_skill_gates`, `kiro_sessions` và hai bảng cho Admin: `lark_users`, `lark_repo_permissions`. `requests.workflow_json` lưu bước, kết quả để tiếp tục và mốc input đã dùng. Mỗi lần gọi model đều gửi prompt tới phiên Kiro; không tra cache câu trả lời theo prompt. `processed_sequence`, `claimed_sequence` và `in_flight` quản lý tin chờ và lượt đang chạy. Hồ sơ mới dùng luồng triển khai chỉ chờ người ở làm rõ specification và approve trước merge; `/chot` ở bước merge chỉ nhận từ người tạo hồ sơ. Khi đang triển khai hoặc đã hoàn tất, các mention khác không khởi chạy lại hồ sơ. Các hồ sơ cũ giữ đầu vào trước đây: mở yêu cầu, trả lời câu hỏi, `/chot`, `/chon A`, chỉnh nội dung tại điểm chờ hoặc sau báo cáo. Chỉnh hồ sơ sử dụng nội dung đã có và nhánh đã chọn để rà lại hồ sơ; kết quả phân tích/phương án/kế hoạch sau đó được tạo lại từ hồ sơ đã xác nhận. Không thêm luồng chat hoặc lệnh hỏi tiến độ.
 
 Để chạy lại một yêu cầu đang ở trạng thái **Lỗi**, dừng demo rồi chạy `python start_live.py --retry <request-id>` trong môi trường đã cấu hình. Lượt phân tích bị gián đoạn được khôi phục khi khởi động lại bình thường.
 
@@ -179,9 +185,9 @@ Schema vẫn có 5 bảng: `requests`, `steps`, `lark_turns`, `lark_skill_gates`
 
 Hồ sơ Lark mới khi chạy với GitHub được đánh dấu `pipeline_version: 2`. Không tự triển khai lại các hồ sơ cũ chỉ vì app khởi động lại hoặc có người mention. Trước khi chạy, thêm các repo được ghi vào allow list của người tạo hồ sơ ở Admin.
 
-Luồng: plan tổng thể → plan chi tiết từng task và đánh giá cần approve → triển khai tuần tự → reviewer độc lập → commit → push nhánh `pokedev/<request-id>` → tạo/đánh giá PR → approve nếu cần → merge. Một hồ sơ có thể có PR ở nhiều repo. Main dùng chung chỉ để cập nhật và copy; sửa code trong workspace của thread.
+Luồng: plan tổng thể → plan chi tiết từng task và đánh giá cần approve → triển khai tuần tự → reviewer độc lập → commit → push nhánh `pokedev/<request-id>` → tạo/đánh giá PR → approve nếu cần → merge. Một hồ sơ có thể có PR ở nhiều repo. Agent sửa code trong checkout của thread.
 
-Mỗi task có tối đa **3 lượt review tổng cộng**, bao gồm lần đầu. Findings và kết quả kiểm tra được đưa lại cho implementer ở lượt sửa. Hết 3 lượt vẫn chưa đạt thì dừng, thông báo lỗi, không tạo hoặc merge PR. Kết quả review tổng thể PR chưa đạt cũng chặn merge. Các lệnh kiểm tra chạy local theo plan; **không cần cấu hình CI/CD**, không gọi Checks/Commit statuses hoặc chờ pipeline.
+Mỗi task có tối đa **3 lượt review tổng cộng**, bao gồm lần đầu. Findings và kết quả kiểm tra được đưa lại cho implementer ở lượt sửa. Hết 3 lượt vẫn chưa đạt thì dừng, thông báo lỗi, không tạo hoặc merge PR. Kết quả review tổng thể PR chưa đạt cũng chặn merge. Runner chạy các lệnh kiểm tra theo plan và gửi kết quả về orchestrator.
 
 Cờ cần approve lấy từ plan task và được đối chiếu lại với file đã sửa: thay đổi liên quan auth/security/permission/migration/SQL hoặc `.github/` cần người tạo hồ sơ approve. Chỉ `/chot` trong đúng thread, đúng người tạo hồ sơ, đúng điểm chờ mới được nhận. Backend đối chiếu HEAD của PR và gửi SHA đó khi merge; PR bị sửa commit sau review không tự merge.
 

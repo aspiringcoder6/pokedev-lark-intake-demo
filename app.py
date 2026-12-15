@@ -16,7 +16,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from intake_workflow import IntakeQuestion, IntakeWorkflow
 from runner.execution import KiroConversation, REMOTE_CLI
-from lark_transport import COMMAND, EVENT_TYPE, MAX_MESSAGE, LarkTransport, ReplyRejected, normalize
+from lark_transport import COMMAND, EVENT_TYPE, MAX_MESSAGE, UPDATE_CATALOG_COMMAND, LarkTransport, ReplyRejected, normalize
 from report import render_lark_summary, render_report
 from utils.repo_workspace import RepoManager
 from utils.lark_permissions import PermissionConflict
@@ -63,7 +63,7 @@ def load_env(path):
 
 class Intake:
     def __init__(self, store, engine, generate, lark=None, chat_id=None, public_base=None, dashboard_base=None,
-                 workflow=None, repositories=None, admin_auth=None, delivery=None, runner=None):
+                 workflow=None, repositories=None, admin_auth=None, delivery=None, catalog_update=None, runner=None):
         self.store = store
         self.engine = engine
         self.generate = generate
@@ -74,6 +74,7 @@ class Intake:
         self.workflow = workflow
         self.repositories = repositories
         self.delivery = delivery
+        self.catalog_update = catalog_update
         self.runner = runner
         self.admin_auth = admin_auth if admin_auth is not None else AdminAuth.from_env()
         self.wake = Event()
@@ -86,6 +87,10 @@ class Intake:
             if source != 'lark':
                 return None
             return self.register_lark_user(event)
+        if event.get('updates_catalog'):
+            if source == 'lark':
+                self.update_service_catalog(event)
+            return None
         result = self.store.add(event, source, self.engine, require_thread=bool(self.workflow or self.repositories),
                                 auto_implement=bool(self.delivery))
         if result:
@@ -109,6 +114,21 @@ class Intake:
 
     def receive_lark(self, payload):
         return self.record(payload, 'lark', self.lark.app_id, self.chat_id)
+
+    def update_service_catalog(self, event):
+        def reply(kind, text):
+            key = str(uuid5(NAMESPACE_URL, f"catalog:{event['chat_id']}:{event['message_id']}:{kind}"))
+            try:
+                self.lark.reply(event['message_id'], key, text)
+            except Exception:
+                print('Lark: chưa xác nhận được phản hồi cập nhật catalog.', flush=True)
+
+        if event['message'] != UPDATE_CATALOG_COMMAND:
+            reply('usage', 'Chỉ gửi /updateCatalog. Agent tự đọc mô tả các repo.')
+        elif self.catalog_update is None:
+            reply('disabled', 'Orchestrator chưa cấu hình runner cập nhật Service Catalog.')
+        else:
+            self.catalog_update.submit(event, reply)
 
     def register_lark_user(self, event):
         name = None
@@ -145,6 +165,13 @@ class Intake:
                     raise ValueError('Chưa nhận được thread_id từ Lark. Kiểm tra tin nhận yêu cầu trước khi thử lại.')
                 if self.runner:
                     workspace = self.runner.workspace(job, self.repositories if interactive else None)
+                    workflow_state = job.get('workflow', {})
+                    if interactive and self.repositories and workflow_state.get('repositories'):
+                        previous = workflow_state['repositories']
+                        rebound = self.repositories.rebind_workspace(previous, workspace)
+                        if rebound is not previous:
+                            workflow_state['repositories'] = rebound
+                            self.store.checkpoint(request_id, workflow_state)
                     token = REMOTE_CLI.set(partial(self.runner.call, job, workspace))
                     check_token = REMOTE_CHECK.set(partial(self.runner.check, job))
                 def connected(_session_id):
@@ -407,7 +434,10 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
                 raise ValueError('Cấu hình quyền phải là một đối tượng JSON.')
-            saved = self.intake.store.permissions.set(match[1], body.get('write_repositories'), body.get('version'))
+            if 'catalog_update' in body and type(body['catalog_update']) is not bool:
+                raise ValueError('Quyền cập nhật catalog phải là true hoặc false.')
+            saved = self.intake.store.permissions.set(match[1], body.get('write_repositories'), body.get('version'),
+                                                      catalog_update=body.get('catalog_update'))
             return self.json(200, saved)
         except PermissionConflict as error:
             return self.json(409, {'error': str(error)})
@@ -546,9 +576,23 @@ def main():
             except ValueError as error:
                 parser.error(str(error))
         delivery = DeliveryWorkflow(None, repositories.github, store.permissions) if repositories else None
+        catalog_update = None
+        if repositories and os.getenv('CATALOG_RUNNER_ENABLED') == '1':
+            import asyncio
+            from runner.catalog import CatalogUpdate, run_catalog_runner
+
+            catalog_key = os.getenv('KIRO_API_KEY', '').strip()
+            if not catalog_key:
+                parser.error('CATALOG_RUNNER_ENABLED cần KIRO_API_KEY để chạy runner không tương tác.')
+
+            def run_catalog(request_id, repos, github_token, save):
+                return asyncio.run(run_catalog_runner(request_id, repos, github_token, catalog_key, save))
+
+            catalog_update = CatalogUpdate(store.connect, repositories, store.permissions.can_update_catalog,
+                                           run=run_catalog)
         intake = Intake(store, args.engine, generate, lark=lark, chat_id=chat_id, public_base=public_base,
                         workflow=workflow, repositories=repositories, admin_auth=admin_auth, delivery=delivery,
-                        runner=runner)
+                        catalog_update=catalog_update, runner=runner)
         with LocalServer((args.listen_host, args.port), partial(Handler, intake=intake)) as dashboard:
             intake.dashboard_base = f'http://127.0.0.1:{dashboard.server_port}'
             if public_base:

@@ -1,4 +1,4 @@
-"""Persist Lark identities and write allow lists. Read access is always full."""
+"""Persist Lark identities, Git write allow lists, and catalog update grants."""
 
 from contextlib import closing
 from datetime import UTC, datetime
@@ -32,6 +32,9 @@ class LarkPermissions:
                 db.execute('ALTER TABLE lark_users ADD COLUMN registered INTEGER NOT NULL DEFAULT 0')
             if 'display_name' not in columns:
                 db.execute('ALTER TABLE lark_users ADD COLUMN display_name TEXT')
+            if 'catalog_update' not in columns:
+                db.execute('''ALTER TABLE lark_users ADD COLUMN catalog_update INTEGER NOT NULL DEFAULT 0
+                              CHECK (catalog_update IN (0, 1))''')
             for table, column in (('requests', 'requester_id'), ('lark_turns', 'sender_id')):
                 columns = {row['name'] for row in db.execute(f'PRAGMA table_info({table})')}
                 if column not in columns:
@@ -76,7 +79,8 @@ class LarkPermissions:
     def get(self, user_id):
         with closing(self.connect()) as db:
             user = db.execute('''
-                SELECT u.id, u.tenant_key, u.open_id, u.display_name, u.last_seen, u.permissions_version
+                SELECT u.id, u.tenant_key, u.open_id, u.display_name, u.last_seen, u.permissions_version,
+                    u.catalog_update
                 FROM lark_users u WHERE u.id = ? AND (u.registered = 1 OR EXISTS (
                     SELECT 1 FROM requests r WHERE r.requester_id = u.id AND r.source = 'lark'
                 ))
@@ -86,13 +90,26 @@ class LarkPermissions:
             repositories = db.execute('''
                 SELECT repository FROM lark_repo_permissions WHERE user_id = ? AND access = 'write' ORDER BY repository
             ''', (user_id,))
-            return {'user': dict(user), 'read_access': 'all',
+            user = dict(user)
+            catalog_update = bool(user.pop('catalog_update'))
+            return {'user': user, 'read_access': 'all', 'catalog_update': catalog_update,
                     'write_repositories': [row['repository'] for row in repositories]}
 
-    def set(self, user_id, write_repositories, version):
+    def can_update_catalog(self, event):
+        tenant, sender = event.get('tenant_key'), event.get('sender_open_id')
+        if not tenant or not sender:
+            return False
+        with closing(self.connect()) as db:
+            return db.execute('''
+                SELECT 1 FROM lark_users WHERE tenant_key = ? AND open_id = ? AND catalog_update = 1
+            ''', (tenant, sender)).fetchone() is not None
+
+    def set(self, user_id, write_repositories, version, *, catalog_update=None):
         if (type(version) is not int or version < 0 or not isinstance(write_repositories, list)
                 or len(write_repositories) > 500):
             raise ValueError('Allow list quyền ghi hoặc phiên bản dữ liệu không hợp lệ.')
+        if catalog_update is not None and type(catalog_update) is not bool:
+            raise ValueError('Quyền cập nhật catalog phải là giá trị bật hoặc tắt.')
         cleaned = []
         seen = set()
         for repo in write_repositories:
@@ -104,16 +121,21 @@ class LarkPermissions:
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             updated = db.execute('''
-                UPDATE lark_users SET permissions_version = permissions_version + 1 WHERE id = ?
+                UPDATE lark_users SET permissions_version = permissions_version + 1,
+                    catalog_update = COALESCE(?, catalog_update) WHERE id = ?
                 AND permissions_version = ? AND (registered = 1 OR EXISTS (
                     SELECT 1 FROM requests r WHERE r.requester_id = lark_users.id AND r.source = 'lark'
                 ))
-            ''', (user_id, version))
+            ''', (catalog_update, user_id, version))
             if not updated.rowcount:
                 raise PermissionConflict('Quyền đã được thay đổi ở nơi khác. Tải lại người dùng trước khi lưu.')
-            db.execute('DELETE FROM lark_repo_permissions WHERE user_id = ?', (user_id,))
-            timestamp = datetime.now(UTC).isoformat(timespec='milliseconds')
-            db.executemany('''
-                INSERT INTO lark_repo_permissions(user_id, repository, access, updated) VALUES (?, ?, ?, ?)
-            ''', [(user_id, repo, 'write', timestamp) for repo in cleaned])
+            current_writes = {row['repository'] for row in db.execute('''
+                SELECT repository FROM lark_repo_permissions WHERE user_id = ? AND access = 'write'
+            ''', (user_id,))}
+            if current_writes != set(cleaned):
+                db.execute('DELETE FROM lark_repo_permissions WHERE user_id = ?', (user_id,))
+                timestamp = datetime.now(UTC).isoformat(timespec='milliseconds')
+                db.executemany('''
+                    INSERT INTO lark_repo_permissions(user_id, repository, access, updated) VALUES (?, ?, ?, ?)
+                ''', [(user_id, repo, 'write', timestamp) for repo in cleaned])
         return self.get(user_id)

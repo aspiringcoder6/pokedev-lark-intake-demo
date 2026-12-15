@@ -7,9 +7,11 @@ services:
     command: ["python", "app.py", "--engine", "kiro", "--lark", "--listen-host", "0.0.0.0", "--port", "4319", "--database", ".runtime/intake-live.sqlite3"]
     env_file: ../../.env
     environment:
+      CATALOG_RUNNER_ENABLED: "1"
       RUNNER_WORKSPACE_VOLUME: pokedev-dossier-workspaces
       RUNNER_WORKSPACE_ROOT: /app/workspaces
       GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github-app.pem
+      SERVICE_CATALOG_PATH: /app/.runtime/service-catalog.json
       REPOSITORY_ROOT: /app/workspaces
     ports:
       - 127.0.0.1:4319:4319

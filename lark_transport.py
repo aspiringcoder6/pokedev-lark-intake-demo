@@ -4,6 +4,7 @@ import re
 
 COMMAND = '/yeucau'
 REGISTER_COMMAND = '/ghidanh'
+UPDATE_CATALOG_COMMAND = '/updateCatalog'
 EVENT_TYPE = 'im.message.receive_v1'
 MAX_MESSAGE = 4000
 
@@ -35,13 +36,15 @@ def normalize(payload, *, app_id, chat_id):
     parts = text.split(maxsplit=1)
     starts_request = bool(parts and parts[0] == COMMAND)
     registers_user = text == REGISTER_COMMAND
+    updates_catalog = bool(parts and parts[0] == UPDATE_CATALOG_COMMAND)
     if starts_request:
         text = parts[1].strip() if len(parts) == 2 else ''
     parent_id, root_id, thread_id = (
         value if isinstance(value, str) and value else None
         for value in (message.get(key) for key in ('parent_id', 'root_id', 'thread_id'))
     )
-    if not text or len(text) > MAX_MESSAGE or not (starts_request or registers_user or parent_id or root_id or thread_id):
+    if not text or len(text) > MAX_MESSAGE or not (
+            starts_request or registers_user or updates_catalog or parent_id or root_id or thread_id):
         return None
     try:
         text.encode('utf-8')
@@ -56,6 +59,7 @@ def normalize(payload, *, app_id, chat_id):
         'message_id': message_id, 'chat_id': message_chat, 'message': text,
         'starts_request': starts_request, 'parent_id': parent_id, 'root_id': root_id, 'thread_id': thread_id,
         'registers_user': registers_user,
+        'updates_catalog': updates_catalog,
         'sender_open_id': open_id if isinstance(open_id, str) and 0 < len(open_id) <= 256 else None,
         'tenant_key': tenant_key if isinstance(tenant_key, str) and 0 < len(tenant_key) <= 256 else None,
     }

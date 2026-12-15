@@ -93,3 +93,24 @@ class DockerLifecycle:
 
     def remove(self, handle: RunnerHandle) -> None:
         self.run(['docker', 'rm', '-f', handle.container_id])
+
+
+class CatalogDockerLifecycle(DockerLifecycle):
+    network = 'pokedev-runner-catalog'
+
+    @staticmethod
+    def container_name(request_id):
+        return 'pokedev-catalog-update'
+
+    @classmethod
+    def run_arguments(cls, request_id, attempt_id):
+        args = super().run_arguments(request_id, attempt_id)
+        return [*args[:-1], '--label', 'pokedev.catalog=update', args[-1]]
+
+    def start(self, request_id):
+        name = self.container_name(request_id)
+        exited = self.run(['docker', 'ps', '-aq', '--no-trunc', '--filter', f'name=^/{name}$',
+                           '--filter', 'label=pokedev.catalog=update', '--filter', 'status=exited'])
+        for container_id in exited.stdout.splitlines():
+            self.remove(RunnerHandle(container_id, name, ''))
+        return super().start(request_id)

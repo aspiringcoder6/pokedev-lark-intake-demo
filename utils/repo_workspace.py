@@ -1,19 +1,16 @@
-"""Maintain shared main copies and copy selected repositories into Lark workspaces."""
+"""Select repositories from the Service Catalog and clone into each Lark workspace."""
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 import base64
 import json
 import os
-import platform
 from pathlib import Path
 import re
-import shutil
-import sqlite3
 import subprocess
+from tempfile import TemporaryDirectory
 from threading import Lock
 from uuid import uuid4
 
+from utils.delivery_repos import environment
 from utils.github_auth import GitHubApp, create_read_token
 
 
@@ -33,43 +30,18 @@ def write_json(path, value):
     temporary.replace(path)
 
 
-def copy_ignored(directory, names):
-    ignored = shutil.ignore_patterns('node_modules', '.venv', '__pycache__', '.codegraph', '.env', '.env.*', '*.pem')(directory, names)
-    ignored.discard('.env.example')
-    return ignored
-
-
 class RepoManager:
-    def __init__(self, root, github, codegraph):
+    def __init__(self, root, github, catalog_path=None):
         self.root = Path(root).resolve()
         self.github = github
-        self.codegraph = codegraph
+        self.catalog_path = Path(catalog_path).resolve() if catalog_path else None
         self._locks = {}
         self._guard = Lock()
 
     @classmethod
     def from_env(cls):
-        configured = os.getenv('CODEGRAPH_CLI_PATH')
-        executable = shutil.which(configured or 'codegraph')
-        local = ROOT / '.runtime' / 'codegraph' / 'node_modules' / '.bin' / ('codegraph.cmd' if os.name == 'nt' else 'codegraph')
-        executable = executable or (str(local) if local.is_file() else None)
-        if not executable:
-            raise ValueError('Chưa có CodeGraph. Cài CLI hoặc đặt CODEGRAPH_CLI_PATH.')
-        if os.name == 'nt' and Path(executable).suffix.lower() in {'.cmd', '.bat'}:
-            # User messages are arguments; never route them through a Windows batch shell.
-            launcher = Path(executable).resolve()
-            target = 'arm64' if platform.machine().lower() in {'arm64', 'aarch64'} else 'x64'
-            package = f'codegraph-win32-{target}'
-            candidates = [launcher.parent.parent / '@colbymchenry' / package,
-                          launcher.parent / 'node_modules' / '@colbymchenry' / package,
-                          launcher.parent.parent]
-            bundle = next((path for path in candidates if (path / 'node.exe').is_file()
-                           and (path / 'lib/dist/bin/codegraph.js').is_file()), None)
-            if not bundle:
-                raise ValueError('Cần CodeGraph executable trực tiếp hoặc bản npm bundle; không chạy batch với nội dung Lark.')
-            executable = [str(bundle / 'node.exe'), '--liftoff-only', '--disable-warning=ExperimentalWarning',
-                          '--max-semi-space-size=16', str(bundle / 'lib/dist/bin/codegraph.js')]
-        return cls(os.getenv('REPOSITORY_ROOT') or ROOT / '.runtime' / 'repos', GitHubApp.from_env(), executable)
+        catalog_path = os.getenv('SERVICE_CATALOG_PATH', '').strip() or ROOT / '.runtime' / 'service-catalog.json'
+        return cls(os.getenv('REPOSITORY_ROOT') or ROOT / '.runtime' / 'repos', GitHubApp.from_env(), catalog_path)
 
     def lock(self, name):
         with self._guard:
@@ -78,159 +50,198 @@ class RepoManager:
     def read_token(self):
         return create_read_token(self.github).token
 
+    def _accessible_repositories(self):
+        return {repo['full_name'].casefold(): repo['full_name'] for repo in self.github.repositories()
+                if not repo.get('archived') and not repo.get('disabled')}
+
     @staticmethod
     def run(command, *, cwd=None, env=None, label, timeout=300):
         try:
-            result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True,
+            result = subprocess.run(command, cwd=cwd, env=environment() if env is None else env, capture_output=True, text=True,
                                     encoding='utf-8', errors='replace', timeout=timeout, check=False)
         except (OSError, subprocess.TimeoutExpired):
             raise ValueError(f'{label}: không chạy được hoặc quá thời gian.') from None
         if result.returncode:
-            # Do not forward stderr: git/CLI diagnostics can contain credentials.
+            # Git diagnostics may contain credentials.
             raise ValueError(f'{label}: tiến trình trả mã {result.returncode}.')
         return result.stdout
 
     def git(self, arguments, *, cwd=None):
-        env = dict(os.environ)
+        env = environment()
         credential = base64.b64encode(f'x-access-token:{self.read_token()}'.encode()).decode()
         env.update(GIT_TERMINAL_PROMPT='0', GIT_CONFIG_COUNT='1',
                    GIT_CONFIG_KEY_0='http.https://github.com/.extraheader',
                    GIT_CONFIG_VALUE_0=f'AUTHORIZATION: basic {credential}')
         return self.run(['git', '-c', 'credential.helper=', '-c', f'core.hooksPath={os.devnull}', *arguments],
-                        cwd=cwd, env=env, label='Cập nhật main')
+                        cwd=cwd, env=env, label='Clone repository cho hồ sơ')
 
-    def graph(self, arguments, path):
-        prefix = self.codegraph if isinstance(self.codegraph, list) else [self.codegraph]
-        return self.run([*prefix, *arguments], cwd=path, label='CodeGraph', timeout=600)
+    @staticmethod
+    def configured_repositories():
+        return {name.strip().casefold() for name in os.getenv('GITHUB_REPOSITORIES', '').split(',') if name.strip()}
+
+    def read_catalog(self):
+        if self.catalog_path is None:
+            raise ValueError('Chưa cấu hình SERVICE_CATALOG_PATH.')
+        try:
+            data = json.loads(self.catalog_path.read_text(encoding='utf-8-sig'))
+        except FileNotFoundError:
+            raise ValueError('Chưa có Service Catalog. Dùng /updateCatalog để tạo catalog.') from None
+        except (OSError, ValueError):
+            raise ValueError('Không đọc được JSON Service Catalog.') from None
+        if not isinstance(data, dict) or not isinstance(data.get('repositories'), list):
+            raise ValueError('Service Catalog cần object chứa danh sách repositories.')
+        return data
+
+    @staticmethod
+    def validate_catalog(data, accessible, selected):
+        if not isinstance(data, dict) or not isinstance(data.get('repositories'), list):
+            raise ValueError('Service Catalog cần trường repositories dạng danh sách.')
+        repositories = {}
+        for repo in data['repositories']:
+            if not isinstance(repo, dict) or not isinstance(name := repo.get('name'), str) or name.count('/') != 1:
+                raise ValueError('Tên repository trong Service Catalog phải có dạng owner/repo.')
+            for part in name.split('/'):
+                safe_part(part)
+            key = name.casefold()
+            if selected and key not in selected:
+                continue
+            if key not in accessible or key in repositories:
+                raise ValueError(f'Service Catalog có repo trùng hoặc GitHub App không truy cập được: {name}.')
+            if not isinstance(repo.get('description'), str) or not repo['description'].strip():
+                raise ValueError(f'Service Catalog cần mô tả cho {name}.')
+            for field in ('features', 'flows'):
+                items = repo.get(field)
+                if not isinstance(items, list) or not items or any(
+                    not isinstance(item, str) or not item.strip() for item in items
+                ):
+                    raise ValueError(f'Service Catalog cần danh sách {field} cho {name}.')
+            if repo.get('branch', 'main') != 'main':
+                raise ValueError(f'Luồng delivery hiện yêu cầu nhánh main cho {name}.')
+            repositories[key] = {'name': accessible[key], 'description': repo['description'],
+                                 'features': repo['features'], 'flows': repo['flows'], 'branch': 'main'}
+        if not repositories or (selected and selected != repositories.keys()):
+            raise ValueError('Service Catalog rỗng hoặc thiếu repo trong GITHUB_REPOSITORIES.')
+        return list(repositories.values())
 
     def catalog(self):
-        selected = {name.strip().casefold() for name in os.getenv('GITHUB_REPOSITORIES', '').split(',') if name.strip()}
-        repositories = []
-        for repo in self.github.repositories():
-            if selected and repo['full_name'].casefold() not in selected:
-                continue
-            owner, name = repo['full_name'].split('/')
-            safe_part(owner)
-            safe_part(name)
-            if repo.get('archived') or repo.get('disabled'):
-                continue
-            repositories.append({'name': repo['full_name'], 'description': repo.get('description') or '', 'branch': 'main'})
-        if not repositories or (selected and selected != {repo['name'].casefold() for repo in repositories}):
-            raise ValueError('Danh sách repo rỗng hoặc GITHUB_REPOSITORIES có repo không truy cập được.')
-        return repositories
+        return self.validate_catalog(self.read_catalog(), self._accessible_repositories(), self.configured_repositories())
 
-    def main_path(self, repo):
-        owner, name = repo['name'].split('/')
-        return self.root / 'main' / safe_part(owner) / safe_part(name)
+    def repositories_for_update(self):
+        selected = self.configured_repositories()
+        accessible = self._accessible_repositories()
+        if selected and not selected <= accessible.keys():
+            raise ValueError('GitHub App không truy cập được tất cả repo trong GITHUB_REPOSITORIES.')
+        repos = [{'name': name, 'branch': 'main'} for key, name in accessible.items() if not selected or key in selected]
+        if not repos:
+            raise ValueError('Không có repository nào để cập nhật Service Catalog.')
+        return repos
 
-    def refresh(self, repo):
-        path = self.main_path(repo)
-        with self.lock(repo['name']):
-            if not path.exists():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                # Clone only the shared main copy; workspaces are always local copies.
-                self.git(['clone', '--depth', '1', '--single-branch', '--branch', 'main',
-                          f'https://github.com/{repo["name"]}.git', str(path)])
-            else:
-                origin = self.run(['git', 'remote', 'get-url', 'origin'], cwd=path, label='Kiểm tra main').strip()
-                if origin != f'https://github.com/{repo["name"]}.git':
-                    raise ValueError('Origin của bản main khác repo đã cấu hình.')
-                self.git(['fetch', '--depth', '1', 'origin', '+refs/heads/main:refs/remotes/origin/main'], cwd=path)
-                self.run(['git', '-c', f'core.hooksPath={os.devnull}', 'checkout', '-B', 'main', 'origin/main'],
-                         cwd=path, label='Cập nhật main')
-            sha = self.run(['git', 'rev-parse', 'HEAD'], cwd=path, label='Đọc commit main').strip()
-            self.graph(['sync'] if (path / '.codegraph').is_dir() else ['init', '--yes', '--local-only'], path)
-            return repo | {'commit': sha, 'path': str(path)}
+    def save_catalog_update(self, data, repositories):
+        selected = {repo['name'].casefold() for repo in repositories}
+        rows = data.get('repositories') if isinstance(data, dict) else None
+        if (not selected or not isinstance(rows, list) or set(data) != {'repositories'} or len(rows) != len(selected) or any(
+            not isinstance(row, dict) or not isinstance(row.get('name'), str) or row['name'].casefold() not in selected
+            for row in rows
+        )):
+            raise ValueError('Kết quả catalog phải bao phủ đúng các repo được giao.')
+        current = self.validate_catalog(data, self._accessible_repositories(), selected)
+        if self.catalog_path is None:
+            raise ValueError('Chưa cấu hình SERVICE_CATALOG_PATH.')
+        untouched = []
+        if self.configured_repositories() and self.catalog_path.exists():
+            untouched = [row for row in self.read_catalog()['repositories'] if isinstance(row, dict)
+                         and isinstance(row.get('name'), str) and row['name'].casefold() not in selected]
+        write_json(self.catalog_path, {'repositories': [*untouched, *current]})
+        return current
 
     def workspace(self, chat_id, thread_id):
         return self.root / 'threads' / safe_part(chat_id) / safe_part(thread_id)
+
+    def rebind_workspace(self, snapshot, workspace):
+        if Path(snapshot['workspace']).resolve() == workspace.resolve():
+            return snapshot
+        checkouts = []
+        for repo in snapshot['repositories']:
+            owner, name = repo['name'].split('/')
+            path = workspace / 'repos' / safe_part(owner) / safe_part(name)
+            marker = path / '.git' / 'pokedev-source.json'
+            if not marker.is_file():
+                marker = path / '.pokedev-source.json'
+            if (not path.resolve().is_relative_to(workspace.resolve()) or not (path / '.git').is_dir()
+                    or not marker.is_file() or json.loads(marker.read_text(encoding='utf-8'))['commit'] != repo['commit']):
+                raise ValueError('Cần chuyển checkout và commit gốc của hồ sơ vào workspace runner trước khi tiếp tục.')
+            checkouts.append(repo | {'path': str(path)})
+        current = snapshot | {'workspace': str(workspace), 'repositories': checkouts}
+        write_json(workspace / 'workspace.json', current)
+        return current
 
     def prepare(self, job, select, step):
         workspace = self.workspace(job['chat_id'], job['thread_id'])
         with self.lock(f'workspace:{workspace}'):
             manifest = workspace / 'workspace.json'
             if manifest.exists():
-                return json.loads(manifest.read_text(encoding='utf-8'))
-            workspace.mkdir(parents=True, exist_ok=True)
-            # Persist the per-thread refresh so ordinary replies do not refresh all mains again.
-            snapshot = workspace / 'main-snapshot.json'
-            if snapshot.exists():
-                catalog = json.loads(snapshot.read_text(encoding='utf-8'))
-            else:
-                step('syncing_main', 'Đang cập nhật các repo main và đồng bộ CodeGraph cho thread mới.')
-                repos = self.catalog()
-                with ThreadPoolExecutor(max_workers=min(4, len(repos))) as executor:
-                    catalog = list(executor.map(self.refresh, repos))
-                write_json(snapshot, catalog)
+                return self.rebind_workspace(json.loads(manifest.read_text(encoding='utf-8')), workspace)
             selection = workspace / 'selected-repositories.json'
-            known = {repo['name']: repo for repo in catalog}
-            if selection.exists():
-                names = json.loads(selection.read_text(encoding='utf-8'))
+            saved = json.loads(selection.read_text(encoding='utf-8')) if selection.exists() else None
+            if saved and all(isinstance(repo, dict) for repo in saved):
+                chosen = saved
             else:
-                step('selecting_repos', 'Đang đối chiếu yêu cầu với CodeGraph để chọn repo.')
-                candidates = []
-                for repo in catalog:
-                    with self.lock(repo['name']):
-                        path = self.main_path(repo)
-                        sha = self.run(['git', 'rev-parse', 'HEAD'], cwd=path, label='Đọc commit bằng chứng').strip()
-                        candidates.append(repo | {'commit': sha, 'codegraph': self.graph(['context', '--', job['message']], path)[:24000]})
-                names = select(candidates)
-                known = {repo['name']: repo for repo in candidates}
-            if not names or len(names) != len(set(names)) or any(name not in known for name in names):
-                raise ValueError('Chưa xác định được repo hợp lệ cho yêu cầu.')
-            write_json(selection, names)
-            copied = []
-            for name in names:
-                repo = known[name]
-                destination = workspace / 'repos' / name
-                # Copy + source SHA are protected together against another thread's refresh.
-                with self.lock(name):
-                    if destination.exists():
+                catalog = self.catalog()
+                known = {repo['name']: repo for repo in catalog}
+                if saved is None:
+                    step('selecting_repos', 'Đang đối chiếu yêu cầu với mô tả chức năng và luồng trong Service Catalog.')
+                names = saved if saved is not None else select(catalog)
+                if not names or len(names) != len(set(names)) or any(name not in known for name in names):
+                    raise ValueError('Chưa xác định được repo hợp lệ cho yêu cầu.')
+                chosen = [known[name] for name in names]
+                write_json(selection, chosen)
+
+            checkouts = []
+            accessible = None
+            for repo in chosen:
+                name = repo['name']
+                owner, project = name.split('/')
+                destination = workspace / 'repos' / safe_part(owner) / safe_part(project)
+                if destination.exists():
+                    marker = destination / '.git' / 'pokedev-source.json'
+                    if not marker.is_file():
                         marker = destination / '.pokedev-source.json'
-                        if not marker.is_file():
-                            raise ValueError('Workspace có bản copy chưa được ghi nhận; cần kiểm tra trước khi dùng lại.')
-                        self.graph(['sync'], destination)
-                        copied.append(json.loads(marker.read_text(encoding='utf-8')))
-                        continue
-                    source = self.main_path(repo)
-                    sha = self.run(['git', 'rev-parse', 'HEAD'], cwd=source, label='Đọc commit copy').strip()
-                    # Refresh evidence if a different thread advanced main during model selection.
-                    evidence = repo.get('codegraph') if repo['commit'] == sha else None
-                    if evidence is None:
-                        evidence = self.graph(['context', '--', job['message']], source)[:24000]
-                    temporary = destination.with_name(destination.name + f'.copy-{uuid4().hex}')
-                    temporary.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(source, temporary, symlinks=True,
-                                    ignore=copy_ignored)
-                    # SQLite backup includes committed WAL data without copying a live database file.
-                    graph = temporary / '.codegraph'
-                    graph.mkdir()
-                    with closing(sqlite3.connect(source / '.codegraph' / 'codegraph.db')) as original, \
-                            closing(sqlite3.connect(graph / 'codegraph.db')) as duplicate:
-                        original.backup(duplicate)
-                    metadata = {key: repo[key] for key in ('name', 'description', 'branch')} | {
-                        'commit': sha, 'path': str(destination), 'selection_evidence': evidence,
-                    }
-                    write_json(temporary / '.pokedev-source.json', metadata)
+                    if not marker.is_file() or not (destination / '.git').is_dir():
+                        raise ValueError('Workspace có checkout chưa được ghi nhận; cần kiểm tra trước khi dùng lại.')
+                    # Keep the original base even after delivery has advanced HEAD.
+                    previous = json.loads(marker.read_text(encoding='utf-8'))
+                    checkouts.append(repo | {'commit': previous['commit'], 'path': str(destination)})
+                    continue
+                if accessible is None:
+                    accessible = self._accessible_repositories()
+                if name.casefold() not in accessible:
+                    raise ValueError(f'GitHub App không còn quyền truy cập repo {name}.')
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                step('cloning_repos', f'Đang clone {name} vào workspace của thread.')
+                with TemporaryDirectory(prefix='checkout-', dir=destination.parent, ignore_cleanup_errors=os.name == 'nt') as folder:
+                    temporary = Path(folder) / 'repo'
+                    self.git(['clone', '--depth', '1', '--single-branch', '--branch', 'main',
+                              '--no-recurse-submodules', f'https://github.com/{name}.git', str(temporary)])
+                    sha = self.run(['git', 'rev-parse', 'HEAD'], cwd=temporary, label='Đọc commit gốc').strip()
+                    metadata = repo | {'commit': sha, 'path': str(destination)}
+                    write_json(temporary / '.git' / 'pokedev-source.json', metadata)
                     temporary.rename(destination)
-                    # Reconcile the copied index against its new local root before the first query.
-                    self.graph(['sync'], destination)
-                    copied.append(metadata)
-            result = {'chat_id': job['chat_id'], 'thread_id': job['thread_id'], 'workspace': str(workspace), 'repositories': copied}
+                checkouts.append(metadata)
+
+            result = {'chat_id': job['chat_id'], 'thread_id': job['thread_id'], 'workspace': str(workspace),
+                      'repositories': checkouts}
             write_json(manifest, result)
-            step('workspace_ready', 'Đã copy repo từ main local vào workspace riêng của thread.')
+            step('workspace_ready', 'Đã chuẩn bị checkout riêng cho các repository được chọn.')
             return result
 
     def context(self, snapshot, task):
-        return [{'repository': repo['name'], 'commit': repo['commit'],
-                 'source': self.graph(['context', '--', task], Path(repo['path']))[:24000]}
+        return [{'repository': repo['name'], 'commit': repo['commit'], 'description': repo.get('description', ''),
+                 'features': repo.get('features', []), 'flows': repo.get('flows', [])}
                 for repo in snapshot['repositories']]
 
 
 if __name__ == '__main__':
     from app import load_env
     load_env(ROOT / '.env')
-    manager = RepoManager.from_env()
-    for repository in manager.catalog():
-        refreshed = manager.refresh(repository)
-        print(f'{refreshed["name"]}: main {refreshed["commit"]}')
+    for repository in RepoManager.from_env().catalog():
+        print(f'{repository["name"]}: {repository["description"]}')

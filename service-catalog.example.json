@@ -1,0 +1,11 @@
+{
+  "repositories": [
+    {
+      "name": "owner/repo",
+      "description": "Quản lý lịch trực và đăng ký ca",
+      "features": ["Tạo ca trực", "Đăng ký chỗ trong ca"],
+      "flows": ["Ban điều hành tạo ca → thành viên đăng ký → hệ thống kiểm tra số chỗ"],
+      "branch": "main"
+    }
+  ]
+}

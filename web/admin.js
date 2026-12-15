@@ -11,6 +11,7 @@ let fingerprint = '';
 let loadId = 0;
 let writeRepositories = [];
 const repositoryInput = byId('write-repository');
+const catalogUpdate = byId('catalog-update');
 
 async function api(path, options) {
   const response = await fetch(path, options);
@@ -151,6 +152,7 @@ async function selectUser(userId) {
     byId('requester-open-id').textContent = detail.user.open_id;
     byId('requester-tenant').textContent = detail.user.tenant_key;
     writeRepositories = [...detail.write_repositories];
+    catalogUpdate.checked = detail.catalog_update === true;
     renderRepositories();
     const options = byId('repository-options');
     options.replaceChildren();
@@ -189,6 +191,7 @@ byId('admin-logout').addEventListener('click', async () => {
   }
 });
 byId('add-repository').addEventListener('click', addRepository);
+catalogUpdate.addEventListener('change', markDirty);
 repositoryInput.addEventListener('keydown', event => {
   if (event.key === 'Enter') { event.preventDefault(); addRepository(); }
 });
@@ -210,10 +213,14 @@ form.addEventListener('submit', async event => {
   try {
     current = await api(`/api/admin/users/${selected}/permissions`, {
       method: 'PUT', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({write_repositories: writeRepositories, version: current.user.permissions_version}),
+      body: JSON.stringify({
+        write_repositories: writeRepositories,
+        catalog_update: catalogUpdate.checked,
+        version: current.user.permissions_version,
+      }),
     });
     dirty = false;
-    status('Đã lưu allow list quyền ghi.');
+    status('Đã lưu quyền người dùng.');
     await refreshUsers();
   } catch (error) {
     status(error.message, true);
