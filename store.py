@@ -55,6 +55,10 @@ class Store:
                     sequence INTEGER PRIMARY KEY REFERENCES lark_turns(sequence),
                     payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS runner_gate_checkpoints (
+                    sequence INTEGER PRIMARY KEY REFERENCES lark_turns(sequence),
+                    checkpoint_id TEXT NOT NULL UNIQUE
+                );
                 CREATE TABLE IF NOT EXISTS kiro_sessions (
                     request_id TEXT PRIMARY KEY REFERENCES requests(id),
                     session_id TEXT NOT NULL UNIQUE
@@ -302,6 +306,12 @@ class Store:
             job['input_sequence'] = claimed
             session = db.execute('SELECT session_id FROM kiro_sessions WHERE request_id = ?', (row['id'],)).fetchone()
             job['kiro_session_id'] = session['session_id'] if session else None
+            checkpoint = db.execute('''
+                SELECT c.checkpoint_id FROM runner_gate_checkpoints c JOIN lark_turns t ON t.sequence = c.sequence
+                WHERE t.request_id = ? ORDER BY c.sequence DESC LIMIT 1
+            ''', (row['id'],)).fetchone()
+            if checkpoint:
+                job['runner_checkpoint'] = checkpoint['checkpoint_id']
             outgoing = next((turn for turn in reversed(history) if turn['kind'] != 'answer'), None)
             if outgoing and outgoing['payload']:
                 job['skill_gate'] = json.loads(outgoing['payload'])
@@ -378,7 +388,7 @@ class Store:
             VALUES (?, ?, ?, ?, 'pending', ?)
         ''', (request_id, kind, text, now(), reply_key or str(uuid4()))).lastrowid
 
-    def ask(self, request_id, text, *, gate=None):
+    def ask(self, request_id, text, *, gate=None, runner_checkpoint=None):
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             if self.newer_answers(db, request_id):
@@ -391,6 +401,9 @@ class Store:
             ''', (request_id,))
             if updated.rowcount:
                 sequence = self.queue_reply(db, request_id, 'question', text)
+                if runner_checkpoint is not None:
+                    db.execute('INSERT INTO runner_gate_checkpoints(sequence, checkpoint_id) VALUES (?, ?)',
+                               (sequence, str(runner_checkpoint)))
                 if gate:
                     db.execute('INSERT INTO lark_skill_gates(sequence, payload) VALUES (?, ?)',
                                (sequence, json.dumps(gate, ensure_ascii=False)))
@@ -464,6 +477,18 @@ class Store:
                         WHERE id = ?
                     ''', (state, reply_id, request_id))
                 self.log(db, request_id, state, note)
+                return state
+
+    def runner_gate_waiting(self, request_id, sequence):
+        with closing(self.connect()) as db:
+            return db.execute('''
+                SELECT 1 FROM lark_turns t JOIN requests r ON r.id = t.request_id
+                JOIN runner_gate_checkpoints c ON c.sequence = t.sequence
+                WHERE r.id = ? AND t.sequence = ? AND t.delivery = 'sent'
+                    AND r.status = 'awaiting_answer' AND r.in_flight = 0
+                    AND NOT EXISTS (SELECT 1 FROM lark_turns newer WHERE newer.request_id = r.id
+                                    AND newer.kind IN ('question', 'answer') AND newer.sequence > t.sequence)
+            ''', (request_id, sequence)).fetchone() is not None
 
     def runner_finished(self, request_id):
         with closing(self.connect()) as db:

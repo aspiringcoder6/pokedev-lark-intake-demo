@@ -159,6 +159,12 @@ class Intake:
         token = None
         check_token = None
 
+        def ask(text, *, gate=None):
+            if self.runner:
+                self.runner.submit(self.runner.ask(job, workspace, text, gate))
+            else:
+                self.store.ask(request_id, text, gate=gate)
+
         try:
             if self.engine == 'kiro':
                 if interactive and (self.workflow or self.repositories) and not job.get('thread_id'):
@@ -174,6 +180,7 @@ class Intake:
                             self.store.checkpoint(request_id, workflow_state)
                     token = REMOTE_CLI.set(partial(self.runner.call, job, workspace))
                     check_token = REMOTE_CHECK.set(partial(self.runner.check, job))
+                    self.runner.loop.call_soon_threadsafe(self.runner.cancel_gate, UUID(request_id))
                 def connected(_session_id):
                     self.store.step(request_id, 'kiro_session', 'Đã mở phiên Kiro với agent lập hồ sơ.')
 
@@ -198,7 +205,7 @@ class Intake:
                                                checkpoint=partial(self.store.checkpoint, request_id),
                                                repositories=self.repositories)
                         if isinstance(result, IntakeQuestion):
-                            self.store.ask(request_id, result.text, gate=result.gate)
+                            ask(result.text, gate=result.gate)
                             return
                         draft, review = result
                     if self.delivery and job['workflow'].get('pipeline_version') == 2:
@@ -221,7 +228,7 @@ class Intake:
                                                step=partial(self.store.step, request_id),
                                                notice=partial(self.store.notice, request_id), decisions=session.decisions)
                         if isinstance(result, IntakeQuestion):
-                            self.store.ask(request_id, result.text + '\nTài liệu triển khai: ' + document_url, gate=result.gate)
+                            ask(result.text + '\nTài liệu triển khai: ' + document_url, gate=result.gate)
                             return
                 else:
                     options = {'on_session': connected}
@@ -233,8 +240,7 @@ class Intake:
             if interactive and isinstance(draft, dict) and 'clarifications' in draft:
                 questions = validate_clarifications(draft)
                 numbered = '\n'.join(f'{i}. {question}' for i, question in enumerate(questions, 1))
-                self.store.ask(request_id, f'Mình cần làm rõ thêm.\n\n{numbered}\n\n'
-                                            'Bạn @mention bot khi trả lời trong thread này.')
+                ask(f'Mình cần làm rõ thêm.\n\n{numbered}\n\nBạn @mention bot khi trả lời trong thread này.')
                 return
             self.store.step(request_id, 'validating', 'Đang kiểm tra cấu trúc và đối chiếu yêu cầu với kế hoạch.')
             spec = validate_spec(draft)
@@ -292,7 +298,10 @@ class Intake:
         except Exception:
             self.store.finish_reply(sequence, 'unconfirmed', 'Chưa xác nhận được kết quả gửi. Kiểm tra thread Lark.')
         else:
-            self.store.finish_reply(sequence, 'sent', 'Lark đã xác nhận tin trả lời trong thread.', reply_id, thread_id)
+            state = self.store.finish_reply(sequence, 'sent', 'Lark đã xác nhận tin trả lời trong thread.',
+                                            reply_id, thread_id)
+            if self.runner and job['kind'] == 'question' and state == 'sent':
+                self.runner.question_sent(job['request_id'], sequence)
 
     def run(self):
         while True:

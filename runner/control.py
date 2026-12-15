@@ -7,6 +7,8 @@ from uuid import UUID, uuid4
 
 from aiohttp import WSMsgType, web
 
+from .checkpoint import add_checkpoint_routes, checkpoint_file
+
 MAX_FRAME_SIZE = 4 * 1024 * 1024
 STARTUP_TIMEOUT = 60
 STOP_GRACE = 10
@@ -34,6 +36,7 @@ async def cleanup(control, lifecycle, request_id: UUID, handle: RunnerHandle) ->
 
 @dataclass
 class RunnerConnection:
+    checkpoint_id: UUID | None = None
     handle: RunnerHandle | None = None
     ready: bool = False
     socket: web.WebSocketResponse | None = None
@@ -44,11 +47,12 @@ class RunnerConnection:
 class RunnerControl:
     def __init__(self):
         self.runners: dict[UUID, RunnerConnection] = {}
+        self.checkpoint_root = None
 
-    def begin(self, request_id: UUID) -> None:
+    def begin(self, request_id: UUID, *, checkpoint_id: UUID | None = None) -> None:
         if request_id in self.runners:
             raise ValueError('A runner has already been assigned to this dossier')
-        self.runners[request_id] = RunnerConnection()
+        self.runners[request_id] = RunnerConnection(checkpoint_id=checkpoint_id)
 
     def register(self, request_id: UUID, handle: RunnerHandle) -> None:
         runner = self.runners[request_id]
@@ -59,8 +63,8 @@ class RunnerControl:
     def forget(self, request_id: UUID) -> None:
         self.runners.pop(request_id, None)
 
-    async def launch(self, request_id: UUID, lifecycle) -> RunnerHandle:
-        self.begin(request_id)
+    async def launch(self, request_id: UUID, lifecycle, *, checkpoint_id: UUID | None = None) -> RunnerHandle:
+        self.begin(request_id, checkpoint_id=checkpoint_id)
         handle = None
         try:
             launch = asyncio.create_task(asyncio.to_thread(lifecycle.start, request_id))
@@ -87,11 +91,27 @@ class RunnerControl:
         finally:
             self.forget(request_id)
 
-    def create_http_app(self, *, client_max_size=65_536):
+    def create_http_app(self, *, client_max_size=65_536, checkpoint_root=None):
         app = web.Application(client_max_size=client_max_size)
         app.router.add_post('/runner/ready', self.ready)
         app.router.add_get('/runner/ws', self.websocket)
+        if checkpoint_root is not None:
+            self.checkpoint_root = checkpoint_root
+            add_checkpoint_routes(app, self, checkpoint_root)
         return app
+
+    async def save_checkpoint(self, request_id: UUID, checkpoint_id: UUID, *, timeout=150) -> UUID:
+        if self.checkpoint_root is None:
+            raise RuntimeError('Runner checkpoint storage is unavailable')
+        saved = await self.dispatch(request_id, 'save_checkpoint',
+                                    payload={'checkpoint_id': str(checkpoint_id)}, timeout=timeout)
+        if not saved or not checkpoint_file(self.checkpoint_root, request_id, checkpoint_id).is_file():
+            raise RuntimeError('Runner failed to save its checkpoint')
+        return checkpoint_id
+
+    async def ask(self, store, request_id: UUID, text: str, *, gate=None) -> None:
+        checkpoint_id = await self.save_checkpoint(request_id, uuid4())
+        await asyncio.to_thread(store.ask, str(request_id), text, gate=gate, runner_checkpoint=checkpoint_id)
 
     def matching_runner(self, request: web.Request, raw_id: str) -> RunnerConnection:
         try:

@@ -27,7 +27,7 @@ Mở [dashboard](http://127.0.0.1:4317/), chọn **Gửi sự kiện thử → �
 
 ## Thử Kiro qua runner
 
-Orchestrator giao lượt Kiro qua WebSocket. Runner chạy Kiro headless bằng `KIRO_API_KEY`, đính kèm đúng skill của lượt . Với hồ sơ Lark, kết quả được gửi qua MCP `intake/report_decision`. Orchestrator xác thực kết quả và điều phối các bước tiếp theo. Dùng Compose ở phần Service Catalog để thử cả luồng hồ sơ và cập nhật catalog.
+Orchestrator giao lượt Kiro qua WebSocket. Runner chạy Kiro headless bằng `KIRO_API_KEY`, đính kèm đúng skill của lượt và dùng `--resume-id` để mở lại phiên. Với hồ sơ Lark, kết quả được gửi qua MCP `intake/report_decision`. Orchestrator xác thực kết quả và điều phối các bước tiếp theo. Dùng Compose ở phần Service Catalog để thử cả luồng hồ sơ và cập nhật catalog.
 
 ## Thử hai container orchestrator và runner
 
@@ -129,12 +129,13 @@ Khi chạy Lark với GitHub App, app đọc Service Catalog từ `SERVICE_CATAL
 docker compose --env-file .env -f runner/infrastructure/compose.catalog.yaml up --build
 ```
 
-Compose chạy adapter Docker để thử. SQLite và catalog nằm trong `.runtime/catalog-orchestrator`. Checkout nằm trong volume workspace và mỗi runner chỉ gắn thư mục hồ sơ của mình. Dừng listener Lark cũ trước khi bật cùng bot. Dashboard/Admin ở `127.0.0.1:4319`. Chỉ orchestrator có Docker socket. Runner cập nhật catalog dùng token GitHub chỉ đọc và workspace tạm.
+Compose chạy adapter Docker để thử. SQLite, catalog và bản lưu phiên nằm trong `.runtime/catalog-orchestrator`. Checkout nằm trong volume workspace và mỗi runner chỉ gắn thư mục hồ sơ của mình. Dừng listener Lark cũ trước khi bật cùng bot. Dashboard/Admin ở `127.0.0.1:4319`. Chỉ orchestrator có Docker socket. Runner cập nhật catalog dùng token GitHub chỉ đọc và workspace tạm.
 
 Khi chuyển hồ sơ đang dở từ cấu hình cũ, chuyển cả checkout theo thread, gồm `.git` và file chưa commit, sang volume workspace. Backend đối chiếu commit gốc trước khi cập nhật đường dẫn đã lưu. Phiên Kiro local cũ có thể tạo lại từ hội thoại và checkpoint của hồ sơ.
 
 Khi nhận `/yeucau`, orchestrator gửi catalog hiện tại trong trường `candidates` qua WebSocket. Sau khi xác thực lựa chọn từ MCP, orchestrator clone các repo đã chọn vào workspace của hồ sơ. Các lượt phân tích, triển khai, review và lệnh kiểm tra dùng workspace đó trên cùng runner. Quyền ghi GitHub và quyết định PR/merge thuộc orchestrator. File JSON là nguồn Service Catalog hiện tại. MCP Gateway là phần tích hợp sau.
 
+Khi cần người dùng trả lời, runner lưu phiên trước khi orchestrator đưa câu hỏi vào hàng gửi. Sau khi Lark xác nhận gửi, orchestrator bắt đầu đếm `RUNNER_GATE_WAIT_SECONDS` (mặc định 3 giờ). Nếu runner đã bị thu hồi, lần trả lời sau tạo runner mới và khôi phục phiên trước callback `ready`. Hồ sơ hoàn tất thì runner được thu hồi.
 
 ```text
 /app/workspaces/

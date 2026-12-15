@@ -21,14 +21,15 @@ DECISION_ADAPTER = Path(__file__).with_name('agent_decision_mcp.py')
 
 
 class RemoteKiro:
-    def __init__(self, store, root, api_key, lifecycle, *, port=PORT):
+    def __init__(self, store, root, api_key, lifecycle, *, port=PORT, gate_wait=10800):
         self.store, self.root, self.api_key, self.lifecycle = store, root, api_key, lifecycle
-        self.port = port
+        self.port, self.gate_wait = port, gate_wait
         self.loop = asyncio.new_event_loop()
         self.control = RunnerControl()
         self.instances = {}
         self.locks = {}
         self.decisions = {}
+        self.timers = {}
         self.thread = Thread(target=self.loop.run_forever, name='runner-control', daemon=True)
         self.thread.start()
         try:
@@ -48,14 +49,19 @@ class RemoteKiro:
         root = os.getenv('RUNNER_WORKSPACE_ROOT', '').strip()
         if not all((api_key, volume, root)):
             raise ValueError('Cần cấu hình KIRO_API_KEY, RUNNER_WORKSPACE_VOLUME và RUNNER_WORKSPACE_ROOT cho runner.')
+        gate_wait = int(os.getenv('RUNNER_GATE_WAIT_SECONDS', '10800'))
+        if gate_wait <= 0:
+            raise ValueError('RUNNER_GATE_WAIT_SECONDS phải lớn hơn 0.')
         root = Path(root).resolve()
-        return cls(store, root, api_key, lambda workspace: WorkspaceDockerLifecycle(volume, root, workspace))
+        return cls(store, root, api_key, lambda workspace: WorkspaceDockerLifecycle(volume, root, workspace),
+                   gate_wait=gate_wait)
 
     def submit(self, operation):
         return asyncio.run_coroutine_threadsafe(operation, self.loop).result()
 
     async def start(self):
-        app = self.control.create_http_app(client_max_size=512 * 1024)
+        app = self.control.create_http_app(client_max_size=512 * 1024,
+                                           checkpoint_root=self.store.path.parent / 'runner-checkpoints')
         app.router.add_post('/runner/decision/{id}', self.receive_decision)
         self.server = web.AppRunner(app, shutdown_timeout=2)
         await self.server.setup()
@@ -94,8 +100,9 @@ class RemoteKiro:
             if self.control.runners[request_id].connected.is_set():
                 return
             await self.remove(request_id)
+        reference = job.get('runner_checkpoint')
         lifecycle = self.lifecycle(workspace)
-        handle = await self.control.launch(request_id, lifecycle)
+        handle = await self.control.launch(request_id, lifecycle, checkpoint_id=UUID(reference) if reference else None)
         self.instances[request_id] = lifecycle, handle
 
     async def remove(self, request_id):
@@ -182,9 +189,39 @@ class RemoteKiro:
                                           {'path': relative, 'command': command}, timeout=315))
         return {'passed': result['ok'], 'exit_code': result.get('exit_code'), 'output': result.get('output', '')}
 
+    async def ask(self, job, workspace, text, gate):
+        request_id = UUID(job['id'])
+        async with self.locks.setdefault(request_id, asyncio.Lock()):
+            await self.ensure(job, workspace)
+            await self.control.ask(self.store, request_id, text, gate=gate)
+
+    def question_sent(self, request_id, sequence):
+        self.loop.call_soon_threadsafe(self.arm_gate, UUID(request_id), sequence)
+
+    def arm_gate(self, request_id, sequence):
+        if request_id in self.instances:
+            self.cancel_gate(request_id)
+            timer = self.loop.call_later(
+                self.gate_wait, lambda: self.loop.create_task(self.expire_gate(request_id, sequence)))
+            self.timers[request_id] = sequence, timer
+
+    def cancel_gate(self, request_id):
+        timer = self.timers.pop(request_id, None)
+        if timer is not None:
+            timer[1].cancel()
+
+    async def expire_gate(self, request_id, sequence):
+        async with self.locks.setdefault(request_id, asyncio.Lock()):
+            timer = self.timers.get(request_id)
+            if timer is not None and timer[0] == sequence:
+                self.timers.pop(request_id)
+                if await asyncio.to_thread(self.store.runner_gate_waiting, str(request_id), sequence):
+                    await self.remove(request_id)
+
     async def finish(self, request_id, *, only_finished=False):
         async with self.locks.setdefault(request_id, asyncio.Lock()):
             if not only_finished or await asyncio.to_thread(self.store.runner_finished, str(request_id)):
+                self.cancel_gate(request_id)
                 await self.remove(request_id)
 
     def close(self):
