@@ -11,6 +11,7 @@ from uuid import UUID
 from aiohttp import web
 
 from skill_steps import ROOT, SKILLS
+from utils.kiro_login import load_login
 
 from .control import MAX_FRAME_SIZE, RunnerControl
 from .execution import RUNNER_SOURCE
@@ -21,9 +22,11 @@ DECISION_ADAPTER = Path(__file__).with_name('agent_decision_mcp.py')
 
 
 class RemoteKiro:
-    def __init__(self, store, root, api_key, lifecycle, *, port=PORT, gate_wait=10800):
+    def __init__(self, store, root, api_key, lifecycle, *, port=PORT, gate_wait=10800, model=None, login=None):
         self.store, self.root, self.api_key, self.lifecycle = store, root, api_key, lifecycle
         self.port, self.gate_wait = port, gate_wait
+        self.model = model
+        self.login = login
         self.loop = asyncio.new_event_loop()
         self.control = RunnerControl()
         self.instances = {}
@@ -45,16 +48,18 @@ class RemoteKiro:
         from .infrastructure.workspace import WorkspaceDockerLifecycle
 
         api_key = os.getenv('KIRO_API_KEY', '').strip()
+        login_path = os.getenv('KIRO_LOGIN_PATH', '').strip()
+        login = load_login(login_path) if login_path else None
         volume = os.getenv('RUNNER_WORKSPACE_VOLUME', '').strip()
         root = os.getenv('RUNNER_WORKSPACE_ROOT', '').strip()
-        if not all((api_key, volume, root)):
-            raise ValueError('Cần cấu hình KIRO_API_KEY, RUNNER_WORKSPACE_VOLUME và RUNNER_WORKSPACE_ROOT cho runner.')
+        if not (api_key or login) or not volume or not root:
+            raise ValueError('Cần KIRO_API_KEY hoặc KIRO_LOGIN_PATH cùng RUNNER_WORKSPACE_VOLUME và RUNNER_WORKSPACE_ROOT.')
         gate_wait = int(os.getenv('RUNNER_GATE_WAIT_SECONDS', '10800'))
         if gate_wait <= 0:
             raise ValueError('RUNNER_GATE_WAIT_SECONDS phải lớn hơn 0.')
         root = Path(root).resolve()
         return cls(store, root, api_key, lambda workspace: WorkspaceDockerLifecycle(volume, root, workspace),
-                   gate_wait=gate_wait)
+                   gate_wait=gate_wait, model=os.getenv('KIRO_TEST_MODEL', '').strip() or None, login=login)
 
     def submit(self, operation):
         return asyncio.run_coroutine_threadsafe(operation, self.loop).result()
@@ -129,10 +134,21 @@ class RemoteKiro:
                     self.decisions.pop(invocation.id, None)
 
     async def invoke(self, job, workspace, payload, invocation):
-        result = await self.dispatch(job, workspace, 'kiro_turn', payload,
-                                     timeout=payload['timeout'] + 15, invocation=invocation)
+        try:
+            result = await self.dispatch(job, workspace, 'kiro_turn', payload,
+                                         timeout=None, invocation=invocation)
+        except (RuntimeError, ConnectionError, TimeoutError):
+            if invocation is None or not invocation.completed.is_set():
+                raise
+            return {'ok': True, 'session_id': payload.get('session_id')}
+        if invocation is not None and invocation.completed.is_set():
+            return result
         if not result['ok'] or not isinstance(result.get('session_id'), str) or not result['session_id']:
-            raise ValueError('Runner không hoàn thành lượt Kiro.')
+            code = result.get('error_code')
+            if code == 'UsageLimitReachedError':
+                raise ValueError('Kiro đã hết hạn mức sử dụng của tài khoản đang đăng nhập.')
+            suffix = f' (Kiro: {code})' if isinstance(code, str) and code.isidentifier() and len(code) <= 80 else ''
+            raise ValueError('Runner không hoàn thành lượt Kiro' + suffix + '.')
         return result
 
     @staticmethod
@@ -154,15 +170,19 @@ class RemoteKiro:
         if workspace is not None and Path(workspace).resolve() != base.resolve():
             raise ValueError('Lượt Kiro dùng workspace khác hồ sơ đã cấp.')
         selected, files = self.resources(agent)
-        payload = {'agent': dict(agent, resources=selected), 'skills': files, 'timeout': timeout,
-                   'session_id': session_id, 'github_token': github_token, 'kiro_api_key': self.api_key}
+        payload = {'agent': dict(agent, resources=selected), 'skills': files,
+                   'session_id': session_id, 'github_token': github_token, 'kiro_api_key': self.api_key,
+                   'kiro_model': self.model}
+        if self.login:
+            payload['kiro_login'] = self.login
+            payload['kiro_api_key'] = ''
 
         def run(prompt, invocation=None):
             payload['prompt'] = prompt.replace(base.as_posix(), RUNNER_SOURCE).replace(str(base), RUNNER_SOURCE)
             if len(json.dumps(payload).encode('utf-8')) >= MAX_FRAME_SIZE - 1024:
                 raise ValueError('Prompt và tài liệu vượt giới hạn đầu vào runner.')
             result = self.submit(self.invoke(job, base, payload, invocation))
-            if on_session:
+            if on_session and isinstance(result.get('session_id'), str) and result['session_id']:
                 on_session(result['session_id'])
             return result
 

@@ -27,6 +27,10 @@ Mở [dashboard](http://127.0.0.1:4317/), chọn **Gửi sự kiện thử → �
 
 ## Thử Kiro qua runner
 
+Runner hỗ trợ API key hoặc phiên đăng nhập Kiro đã lưu, kể cả Free. Với login có sẵn trên Windows, `utils.kiro_login.export_login(source, target)` xuất riêng xác thực và profile sang file SQLite ngoài repo; không xuất lịch sử hay session. Đặt `KIRO_LOGIN_DB_FILE` trỏ tới file đó rồi thêm `-f runner/infrastructure/compose.login.yaml` sau file Compose chính. Override mount file read-only vào orchestrator và đặt `KIRO_LOGIN_PATH`; orchestrator gửi xác thực qua kênh điều khiển cho runner. Không mount toàn bộ `.kiro` hoặc thư mục người dùng.
+
+Khi có snapshot, cả `/yeucau` và `/updateCatalog` dùng stored login và không gửi API key cho tiến trình Kiro. Mỗi runner khởi tạo kho đăng nhập riêng, giữ credential đã refresh trong thời gian tồn tại; checkpoint chỉ mang session, không mang kho đăng nhập. `KIRO_TEST_MODEL` vẫn pin model test cho mọi lượt.
+
 Orchestrator giao lượt Kiro qua WebSocket. Runner chạy Kiro headless bằng `KIRO_API_KEY`, đính kèm đúng skill của lượt và dùng `--resume-id` để mở lại phiên. Với hồ sơ Lark, kết quả được gửi qua MCP `intake/report_decision`. Orchestrator xác thực kết quả và điều phối các bước tiếp theo. Dùng Compose ở phần Service Catalog để thử cả luồng hồ sơ và cập nhật catalog.
 
 ## Thử hai container orchestrator và runner

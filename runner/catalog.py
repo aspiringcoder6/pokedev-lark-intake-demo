@@ -107,7 +107,8 @@ class CatalogResult:
         return app
 
 
-async def run_catalog_runner(request_id, repositories, github_token, kiro_api_key, save, *, port=8765, timeout=600):
+async def run_catalog_runner(request_id, repositories, github_token, kiro_api_key, save, *,
+                             port=8765, model=None, login=None):
     control = RunnerControl()
     lifecycle = CatalogDockerLifecycle()
     result = CatalogResult(request_id, save)
@@ -122,8 +123,9 @@ async def run_catalog_runner(request_id, repositories, github_token, kiro_api_ke
         try:
             await control.dispatch(request_id, 'update_catalog', payload={
                 'repositories': repositories, 'github_token': github_token, 'kiro_api_key': kiro_api_key,
-                'decision_secret': result.secret, 'timeout': timeout,
-            }, timeout=timeout + 10)
+                'decision_secret': result.secret, 'kiro_model': model,
+                'kiro_login': login,
+            }, timeout=None)
         except (ConnectionError, RuntimeError, TimeoutError):
             if result.accepted is None:
                 raise

@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, ProxyHandler
 
@@ -29,6 +30,8 @@ def call(arguments):
         result = json.load(error)
     except (URLError, TimeoutError):
         result = {'error': 'Không kết nối được backend; chưa ghi nhận kết quả.'}
+    if result.get('accepted') is True and os.getenv('INTAKE_DECISION_ACCEPTED_FILE'):
+        Path(os.environ['INTAKE_DECISION_ACCEPTED_FILE']).write_text('accepted', encoding='utf-8')
     return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}],
             'isError': 'error' in result}
 

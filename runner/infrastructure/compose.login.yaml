@@ -1,0 +1,12 @@
+# Optional override: use the host's minimal login snapshot instead of an API key.
+services:
+  orchestrator:
+    environment:
+      KIRO_LOGIN_PATH: /run/secrets/kiro-login.sqlite3
+    volumes:
+      - type: bind
+        source: ${KIRO_LOGIN_DB_FILE:?Set KIRO_LOGIN_DB_FILE to the private login snapshot}
+        target: /run/secrets/kiro-login.sqlite3
+        read_only: true
+        bind:
+          create_host_path: false

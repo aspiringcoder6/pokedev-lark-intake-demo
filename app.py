@@ -541,7 +541,7 @@ def main():
 
     generate = mock_spec
     if args.engine == 'kiro':
-        generate = partial(run_kiro, executable=None, timeout=180)
+        generate = partial(run_kiro, executable=None, timeout=None)
 
     lark = chat_id = public_base = None
     if args.lark:
@@ -590,12 +590,13 @@ def main():
             import asyncio
             from runner.catalog import CatalogUpdate, run_catalog_runner
 
-            catalog_key = os.getenv('KIRO_API_KEY', '').strip()
-            if not catalog_key:
-                parser.error('CATALOG_RUNNER_ENABLED cần KIRO_API_KEY để chạy runner không tương tác.')
+            catalog_key = '' if runner.login else os.getenv('KIRO_API_KEY', '').strip()
+            if not catalog_key and not runner.login:
+                parser.error('CATALOG_RUNNER_ENABLED cần KIRO_API_KEY hoặc KIRO_LOGIN_PATH.')
 
             def run_catalog(request_id, repos, github_token, save):
-                return asyncio.run(run_catalog_runner(request_id, repos, github_token, catalog_key, save))
+                return asyncio.run(run_catalog_runner(request_id, repos, github_token, catalog_key, save,
+                                                      model=runner.model, login=runner.login))
 
             catalog_update = CatalogUpdate(store.connect, repositories, store.permissions.can_update_catalog,
                                            run=run_catalog)

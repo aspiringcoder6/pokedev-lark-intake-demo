@@ -48,7 +48,7 @@ class UnverifiedRoute(ValueError):
 
 
 class IntakeWorkflow:
-    def __init__(self, executable, timeout=180):
+    def __init__(self, executable, timeout=None):
         self.executable = executable
         self.timeout = timeout
 
