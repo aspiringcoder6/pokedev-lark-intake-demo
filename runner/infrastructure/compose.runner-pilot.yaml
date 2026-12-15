@@ -1,0 +1,14 @@
+name: pokedev-lark-intake-demo
+services:
+  orchestrator:
+    build:
+      context: ../..
+      dockerfile: runner/infrastructure/Dockerfile.runner-pilot
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - pilot
+networks:
+  pilot:
+    name: pokedev-runner-pilot
+    internal: true

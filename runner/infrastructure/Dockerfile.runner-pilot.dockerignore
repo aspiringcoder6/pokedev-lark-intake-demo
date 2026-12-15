@@ -1,0 +1,10 @@
+*
+!runner/
+runner/**
+!runner/__init__.py
+!runner/control.py
+!runner/requirements.txt
+!runner/infrastructure/
+!runner/infrastructure/__init__.py
+!runner/infrastructure/docker.py
+!runner/infrastructure/pilot.py

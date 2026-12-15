@@ -10,7 +10,6 @@ from importlib.util import find_spec
 from uuid import UUID
 
 from app import ROOT, load_env
-from kiro_runner import find_executable
 from store import Store, lock_worker
 
 
@@ -35,13 +34,14 @@ def requeue_failed(request_id, chat_id):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--check', action='store_true', help='Check the local CLI, Lark SDK, and bot settings')
+    parser.add_argument('--check', action='store_true', help='Check runner, Lark SDK, and bot settings')
     parser.add_argument('--retry', type=UUID, metavar='REQUEST_ID', help='Retry a failed Lark request')
     args = parser.parse_args()
     try:
         load_env(ROOT / '.env')
-        if not find_executable():
-            raise ValueError('Chưa tìm thấy Kiro CLI. Kiểm tra PATH hoặc KIRO_CLI_PATH.')
+        if not all(os.getenv(name, '').strip() for name in
+                   ('KIRO_API_KEY', 'RUNNER_WORKSPACE_VOLUME', 'RUNNER_WORKSPACE_ROOT')):
+            raise ValueError('Cần cấu hình KIRO_API_KEY, RUNNER_WORKSPACE_VOLUME và RUNNER_WORKSPACE_ROOT cho runner.')
         if find_spec('lark_oapi') is None:
             raise ValueError('Cài SDK Lark bằng python -m pip install -r requirements.txt.')
         if not (os.getenv('LARK_APP_ID') and os.getenv('LARK_APP_SECRET')):
@@ -54,8 +54,10 @@ def main():
             from utils.github_auth import create_read_token
             manager = RepoManager.from_env()
             create_read_token(manager.github)
+            if args.check and manager.catalog_path.is_file():
+                manager.catalog()
         if args.check:
-            print('Đã tìm thấy Kiro CLI, SDK Lark và cấu hình bot.')
+            print('Đã kiểm tra cấu hình runner, SDK Lark và cấu hình bot.')
             return 0
         if args.retry:
             requeue_failed(str(args.retry), chat_id)

@@ -1,0 +1,200 @@
+"""Dispatch dossier Kiro turns to an isolated runner through the control socket."""
+
+import asyncio
+import hmac
+import json
+import os
+from pathlib import Path
+from threading import Thread
+from uuid import UUID
+
+from aiohttp import web
+
+from skill_steps import ROOT, SKILLS
+
+from .control import MAX_FRAME_SIZE, RunnerControl
+from .execution import RUNNER_SOURCE
+
+
+PORT = 8766
+DECISION_ADAPTER = Path(__file__).with_name('agent_decision_mcp.py')
+
+
+class RemoteKiro:
+    def __init__(self, store, root, api_key, lifecycle, *, port=PORT):
+        self.store, self.root, self.api_key, self.lifecycle = store, root, api_key, lifecycle
+        self.port = port
+        self.loop = asyncio.new_event_loop()
+        self.control = RunnerControl()
+        self.instances = {}
+        self.locks = {}
+        self.decisions = {}
+        self.thread = Thread(target=self.loop.run_forever, name='runner-control', daemon=True)
+        self.thread.start()
+        try:
+            self.submit(self.start())
+        except BaseException:
+            self.loop.call_soon_threadsafe(self.loop.stop)
+            self.thread.join()
+            self.loop.close()
+            raise
+
+    @classmethod
+    def from_env(cls, store):
+        from .infrastructure.workspace import WorkspaceDockerLifecycle
+
+        api_key = os.getenv('KIRO_API_KEY', '').strip()
+        volume = os.getenv('RUNNER_WORKSPACE_VOLUME', '').strip()
+        root = os.getenv('RUNNER_WORKSPACE_ROOT', '').strip()
+        if not all((api_key, volume, root)):
+            raise ValueError('Cần cấu hình KIRO_API_KEY, RUNNER_WORKSPACE_VOLUME và RUNNER_WORKSPACE_ROOT cho runner.')
+        root = Path(root).resolve()
+        return cls(store, root, api_key, lambda workspace: WorkspaceDockerLifecycle(volume, root, workspace))
+
+    def submit(self, operation):
+        return asyncio.run_coroutine_threadsafe(operation, self.loop).result()
+
+    async def start(self):
+        app = self.control.create_http_app(client_max_size=512 * 1024)
+        app.router.add_post('/runner/decision/{id}', self.receive_decision)
+        self.server = web.AppRunner(app, shutdown_timeout=2)
+        await self.server.setup()
+        try:
+            await web.TCPSite(self.server, '0.0.0.0', self.port).start()
+        except BaseException:
+            await self.server.cleanup()
+            raise
+
+    async def receive_decision(self, request):
+        invocation = self.decisions.get(request.match_info['id'])
+        if invocation is None:
+            raise web.HTTPForbidden()
+        self.control.matching_runner(request, invocation.channel.request_id)
+        authorization = request.headers.get('Authorization', '').encode('utf-8', errors='surrogateescape')
+        if not hmac.compare_digest(authorization, f'Bearer {invocation.secret}'.encode('ascii')):
+            raise web.HTTPForbidden()
+        try:
+            result = await asyncio.to_thread(invocation.submit, await request.json())
+        except ValueError as error:
+            return web.json_response({'error': str(error)}, status=400)
+        return web.json_response(result)
+
+    def workspace(self, job, repositories=None):
+        if repositories is not None:
+            workspace = repositories.workspace(job['chat_id'], job['thread_id'])
+        else:
+            workspace = self.root / 'requests' / job['id']
+        if workspace.resolve() == self.root or not workspace.resolve().is_relative_to(self.root):
+            raise ValueError('Workspace của hồ sơ phải nằm trong RUNNER_WORKSPACE_ROOT.')
+        return workspace
+
+    async def ensure(self, job, workspace):
+        request_id = UUID(job['id'])
+        if request_id in self.instances:
+            if self.control.runners[request_id].connected.is_set():
+                return
+            await self.remove(request_id)
+        lifecycle = self.lifecycle(workspace)
+        handle = await self.control.launch(request_id, lifecycle)
+        self.instances[request_id] = lifecycle, handle
+
+    async def remove(self, request_id):
+        instance = self.instances.pop(request_id, None)
+        if instance is not None:
+            lifecycle, handle = instance
+            await self.control.shutdown(request_id, lifecycle, handle)
+
+    async def dispatch(self, job, workspace, name, payload, *, timeout, invocation=None):
+        request_id = UUID(job['id'])
+        async with self.locks.setdefault(request_id, asyncio.Lock()):
+            await self.ensure(job, workspace)
+            lifecycle, _ = self.instances[request_id]
+            await asyncio.to_thread(lifecycle.allow_workspace_access)
+            if invocation is not None:
+                self.decisions[invocation.id] = invocation
+            try:
+                return await self.control.dispatch_result(request_id, name, payload=payload, timeout=timeout)
+            except (RuntimeError, ConnectionError, TimeoutError):
+                await self.remove(request_id)
+                raise
+            finally:
+                if invocation is not None:
+                    self.decisions.pop(invocation.id, None)
+
+    async def invoke(self, job, workspace, payload, invocation):
+        result = await self.dispatch(job, workspace, 'kiro_turn', payload,
+                                     timeout=payload['timeout'] + 15, invocation=invocation)
+        if not result['ok'] or not isinstance(result.get('session_id'), str) or not result['session_id']:
+            raise ValueError('Runner không hoàn thành lượt Kiro.')
+        return result
+
+    @staticmethod
+    def resources(agent):
+        selected, files = [], {}
+        for uri in agent.get('resources', []):
+            if not uri.startswith('skill://'):
+                raise ValueError('Runner chỉ hỗ trợ tài liệu skill đã khai báo.')
+            path = (ROOT / uri.removeprefix('skill://')).resolve()
+            if not path.is_relative_to(SKILLS) or not path.is_file():
+                raise ValueError('Tài liệu skill nằm ngoài phạm vi runner.')
+            selected.append(path.relative_to(SKILLS).as_posix())
+            for resource in path.parent.rglob('*'):
+                if resource.is_file() and resource.resolve().is_relative_to(SKILLS):
+                    files[resource.relative_to(SKILLS).as_posix()] = resource.read_text(encoding='utf-8')
+        return selected, files
+
+    def call(self, job, base, prompt, *, agent, timeout, on_session, workspace, session_id, github_token, decision):
+        if workspace is not None and Path(workspace).resolve() != base.resolve():
+            raise ValueError('Lượt Kiro dùng workspace khác hồ sơ đã cấp.')
+        selected, files = self.resources(agent)
+        payload = {'agent': dict(agent, resources=selected), 'skills': files, 'timeout': timeout,
+                   'session_id': session_id, 'github_token': github_token, 'kiro_api_key': self.api_key}
+
+        def run(prompt, invocation=None):
+            payload['prompt'] = prompt.replace(base.as_posix(), RUNNER_SOURCE).replace(str(base), RUNNER_SOURCE)
+            if len(json.dumps(payload).encode('utf-8')) >= MAX_FRAME_SIZE - 1024:
+                raise ValueError('Prompt và tài liệu vượt giới hạn đầu vào runner.')
+            result = self.submit(self.invoke(job, base, payload, invocation))
+            if on_session:
+                on_session(result['session_id'])
+            return result
+
+        if decision is None:
+            result = run(prompt)
+            if not isinstance(result.get('output'), str):
+                raise ValueError('Runner chưa trả văn bản Kiro.')
+            return result['output']
+        invocation = decision.start(remote=True)
+        try:
+            agent, _, prompt = invocation.configure(payload['agent'], {}, prompt,
+                                                   url=f'/runner/decision/{invocation.id}')
+            payload['agent'] = agent
+            payload['decision'] = {'id': invocation.id, 'secret': invocation.secret,
+                                   'adapter': DECISION_ADAPTER.read_text(encoding='utf-8')}
+            run(prompt, invocation)
+            return invocation.result()
+        finally:
+            invocation.__exit__(None, None, None)
+
+    def check(self, job, workspace, repo, command):
+        relative = repo.resolve().relative_to(workspace.resolve()).as_posix()
+        result = self.submit(self.dispatch(job, workspace, 'delivery_check',
+                                          {'path': relative, 'command': command}, timeout=315))
+        return {'passed': result['ok'], 'exit_code': result.get('exit_code'), 'output': result.get('output', '')}
+
+    async def finish(self, request_id, *, only_finished=False):
+        async with self.locks.setdefault(request_id, asyncio.Lock()):
+            if not only_finished or await asyncio.to_thread(self.store.runner_finished, str(request_id)):
+                await self.remove(request_id)
+
+    def close(self):
+        async def shutdown():
+            await asyncio.gather(*(self.finish(request_id) for request_id in list(self.instances)),
+                                 return_exceptions=True)
+            await self.server.cleanup()
+        try:
+            self.submit(shutdown())
+        finally:
+            self.loop.call_soon_threadsafe(self.loop.stop)
+            self.thread.join()
+            self.loop.close()

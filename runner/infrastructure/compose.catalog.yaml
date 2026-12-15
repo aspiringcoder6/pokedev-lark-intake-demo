@@ -1,0 +1,33 @@
+name: pokedev-lark-intake-demo
+services:
+  orchestrator:
+    build:
+      context: ../..
+      dockerfile: runner/infrastructure/Dockerfile.catalog-orchestrator
+    command: ["python", "app.py", "--engine", "kiro", "--lark", "--listen-host", "0.0.0.0", "--port", "4319", "--database", ".runtime/intake-live.sqlite3"]
+    env_file: ../../.env
+    environment:
+      RUNNER_WORKSPACE_VOLUME: pokedev-dossier-workspaces
+      RUNNER_WORKSPACE_ROOT: /app/workspaces
+      GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github-app.pem
+      REPOSITORY_ROOT: /app/workspaces
+    ports:
+      - 127.0.0.1:4319:4319
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ../../.runtime/catalog-orchestrator:/app/.runtime
+      - dossiers:/app/workspaces
+      - type: bind
+        source: ${CATALOG_GITHUB_APP_PEM_FILE:?Set CATALOG_GITHUB_APP_PEM_FILE to the local PEM path}
+        target: /run/secrets/github-app.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - catalog
+networks:
+  catalog:
+    name: pokedev-runner-catalog
+volumes:
+  dossiers:
+    name: pokedev-dossier-workspaces

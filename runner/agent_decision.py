@@ -1,4 +1,4 @@
-"""One authenticated result submission tool, scoped to a persisted agent invocation."""
+"""Authenticated result submission scoped to a persisted agent invocation."""
 
 from contextlib import closing
 import hmac
@@ -38,6 +38,9 @@ class DecisionInvocation:
         self.completed = Event()
 
     def __enter__(self):
+        return self.start()
+
+    def start(self, *, remote=False):
         with closing(self.channel.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             request = db.execute('SELECT thread_id, in_flight FROM requests WHERE id = ?',
@@ -49,6 +52,9 @@ class DecisionInvocation:
             db.execute('INSERT INTO agent_invocations(id, request_id, thread_id, step, context_key, status) '
                        "VALUES (?, ?, ?, ?, ?, 'pending')",
                        (self.id, self.channel.request_id, self.channel.thread_id, self.step, self.key))
+        if remote:
+            self.server = None
+            return self
         invocation = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -114,8 +120,9 @@ class DecisionInvocation:
             raise ValueError('Agent kết thúc nhưng chưa gọi report_decision hợp lệ; không chuyển bước.')
         return row['decision']
 
-    def configure(self, agent, env, prompt):
-        env = env | {'INTAKE_DECISION_URL': f'http://127.0.0.1:{self.server.server_port}/decision',
+    def configure(self, agent, env, prompt, *, url=None):
+        url = url or f'http://127.0.0.1:{self.server.server_port}/decision'
+        env = env | {'INTAKE_DECISION_URL': url,
                      'INTAKE_DECISION_SECRET': self.secret}
         profile = dict(agent)
         profile['mcpServers'] = {'intake': {
@@ -139,8 +146,9 @@ class DecisionInvocation:
         return profile, env, instruction + '\n\n' + prompt
 
     def __exit__(self, *_args):
-        self.server.shutdown()
-        self.server.server_close()
-        self.worker.join()
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
+            self.worker.join()
         with closing(self.channel.connect()) as db, db:
             db.execute("UPDATE agent_invocations SET status = 'abandoned' WHERE id = ? AND status = 'pending'", (self.id,))

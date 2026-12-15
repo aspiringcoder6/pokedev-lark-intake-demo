@@ -1,17 +1,21 @@
 """Git changes and bounded verification commands inside copied thread repos."""
 
 import os
+from contextvars import ContextVar
 import re
 from pathlib import Path
 import shutil
 import subprocess
 
-from kiro_runner import CLI_ENVIRONMENT
+from utils.process_environment import PROCESS_ENVIRONMENT
+
+REMOTE_CHECK = ContextVar('remote_delivery_check', default=None)
 
 
 def environment():
-    return {key: value for key, value in os.environ.items() if key.upper() in CLI_ENVIRONMENT
-            and key.upper() not in {'KIRO_API_KEY'}} | {'GIT_TERMINAL_PROMPT': '0', 'GCM_INTERACTIVE': 'never'}
+    return {key: value for key, value in os.environ.items() if key.upper() in PROCESS_ENVIRONMENT} | {
+        'GIT_TERMINAL_PROMPT': '0', 'GCM_INTERACTIVE': 'never',
+    }
 
 
 def validate_command(command):
@@ -44,7 +48,8 @@ class DeliveryRepos:
             self.bases[repo['name']] = repo['commit']
 
     def git(self, repo, *args, env=None):
-        result = subprocess.run(['git', '-c', 'credential.helper=', '-c', f'core.hooksPath={os.devnull}',
+        result = subprocess.run(['git', '-c', f'safe.directory={self.repos[repo].as_posix()}',
+                                 '-c', 'credential.helper=', '-c', f'core.hooksPath={os.devnull}',
                                  '-c', 'user.name=PokeDev', '-c', 'user.email=pokedev@localhost', *args],
                                 cwd=self.repos[repo], env=env or environment(), capture_output=True,
                                 text=True, encoding='utf-8', errors='replace', timeout=120)
@@ -100,6 +105,9 @@ class DeliveryRepos:
                 not isinstance(arg, str) or not arg or '\x00' in arg for arg in command):
             raise ValueError('Lệnh kiểm tra hoặc repo không hợp lệ.')
         validate_command(command)
+        if remote := REMOTE_CHECK.get():
+            checked = remote(self.workspace, self.repos[repo], command)
+            return check | checked
         actual = list(command)
         if os.name == 'nt' and command[0] == 'npm':
             node = shutil.which('node')

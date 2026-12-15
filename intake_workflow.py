@@ -5,7 +5,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from textwrap import shorten
 
-from kiro_runner import KiroConversation, run_cli
+from runner.execution import KiroConversation, run_cli
 from lark_transport import intake_control
 from spec import AGENT, OPTIONAL_LISTS, SCHEMA, parse_kiro_output, requirement_codes, validate_shape, validate_spec
 from skill_steps import agent_for_steps

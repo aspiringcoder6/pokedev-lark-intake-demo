@@ -4,7 +4,7 @@ import json
 import re
 
 from intake_workflow import IntakeQuestion
-from kiro_runner import KiroConversation, run_cli
+from runner.execution import KiroConversation, run_cli
 from skill_steps import agent_for_steps
 from spec import AGENT, parse_kiro_output
 from utils.delivery_github import DeliveryGitHub

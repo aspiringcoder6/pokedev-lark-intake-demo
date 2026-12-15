@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from time import sleep
 
-from kiro_runner import run_cli
+from runner.execution import run_cli
 
 
 SAMPLE = (

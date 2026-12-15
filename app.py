@@ -6,16 +6,16 @@ import os
 import re
 import socket
 import sqlite3
-from contextlib import closing
+from contextlib import ExitStack, closing
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
 from urllib.parse import urlsplit
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from intake_workflow import IntakeQuestion, IntakeWorkflow
-from kiro_runner import KiroConversation, find_executable
+from runner.execution import KiroConversation, REMOTE_CLI
 from lark_transport import COMMAND, EVENT_TYPE, MAX_MESSAGE, LarkTransport, ReplyRejected, normalize
 from report import render_lark_summary, render_report
 from utils.repo_workspace import RepoManager
@@ -23,7 +23,8 @@ from utils.lark_permissions import PermissionConflict
 from utils.admin_auth import AdminAuth
 from utils.delivery_workflow import DeliveryWorkflow
 from utils.delivery_report import delivery_report
-from utils.agent_decision import DecisionChannel
+from utils.delivery_repos import REMOTE_CHECK
+from runner.agent_decision import DecisionChannel
 from spec import SAMPLE, mock_spec, run_kiro, validate_clarifications, validate_spec
 from skill_steps import configure_agent
 from store import Store, lock_worker
@@ -62,7 +63,7 @@ def load_env(path):
 
 class Intake:
     def __init__(self, store, engine, generate, lark=None, chat_id=None, public_base=None, dashboard_base=None,
-                 workflow=None, repositories=None, admin_auth=None, delivery=None):
+                 workflow=None, repositories=None, admin_auth=None, delivery=None, runner=None):
         self.store = store
         self.engine = engine
         self.generate = generate
@@ -73,6 +74,7 @@ class Intake:
         self.workflow = workflow
         self.repositories = repositories
         self.delivery = delivery
+        self.runner = runner
         self.admin_auth = admin_auth if admin_auth is not None else AdminAuth.from_env()
         self.wake = Event()
 
@@ -134,17 +136,25 @@ class Intake:
         request_id = job['id']
         interactive = job['source'] == 'lark'
         review = None
+        token = None
+        check_token = None
+
         try:
             if self.engine == 'kiro':
+                if interactive and (self.workflow or self.repositories) and not job.get('thread_id'):
+                    raise ValueError('Chưa nhận được thread_id từ Lark. Kiểm tra tin nhận yêu cầu trước khi thử lại.')
+                if self.runner:
+                    workspace = self.runner.workspace(job, self.repositories if interactive else None)
+                    token = REMOTE_CLI.set(partial(self.runner.call, job, workspace))
+                    check_token = REMOTE_CHECK.set(partial(self.runner.check, job))
                 def connected(_session_id):
-                    self.store.step(request_id, 'kiro_session', 'Đã mở phiên Kiro ACP với agent lập hồ sơ.')
+                    self.store.step(request_id, 'kiro_session', 'Đã mở phiên Kiro với agent lập hồ sơ.')
 
                 if interactive:
-                    workspace = self.store.path.with_name(self.store.path.name + '-kiro') / request_id
-                    if self.repositories:
-                        if not job.get('thread_id'):
-                            raise ValueError('Chưa nhận được thread_id từ Lark. Kiểm tra tin nhận yêu cầu trước khi thử lại.')
-                        workspace = self.repositories.workspace(job['chat_id'], job['thread_id'])
+                    if not self.runner:
+                        workspace = self.store.path.with_name(self.store.path.name + '-kiro') / request_id
+                        if self.repositories:
+                            workspace = self.repositories.workspace(job['chat_id'], job['thread_id'])
                     session = KiroConversation(
                         workspace,
                         job.get('kiro_session_id'), partial(self.store.save_kiro_session, request_id),
@@ -230,7 +240,16 @@ class Intake:
         else:
             self.store.publish(request_id, spec['title'], html, reply_text)
         finally:
+            if token is not None:
+                REMOTE_CLI.reset(token)
+            if check_token is not None:
+                REMOTE_CHECK.reset(check_token)
             self.store.release(request_id)
+            if self.runner and self.store.runner_finished(request_id):
+                try:
+                    self.runner.submit(self.runner.finish(UUID(request_id), only_finished=True))
+                except (OSError, RuntimeError, TimeoutError):
+                    print(f'Không thu hồi được runner của hồ sơ {request_id}.', flush=True)
 
     def reply(self, job):
         sequence = job['sequence']
@@ -464,6 +483,7 @@ def main():
     parser.add_argument('--engine', choices=('mock', 'kiro'), default='mock')
     parser.add_argument('--lark', action='store_true', help='Listen for real Lark events')
     parser.add_argument('--port', type=int, default=4317)
+    parser.add_argument('--listen-host', default='127.0.0.1')
     parser.add_argument('--report-port', type=int, default=4318)
     parser.add_argument('--database', type=Path, default=ROOT / '.runtime' / 'intake.sqlite3')
     parser.add_argument('--workers', type=int, default=int(os.getenv('INTAKE_WORKERS', '4')))
@@ -482,10 +502,7 @@ def main():
 
     generate = mock_spec
     if args.engine == 'kiro':
-        executable = find_executable()
-        if not executable:
-            parser.error('Chưa tìm thấy Kiro CLI. Cài CLI hoặc đặt KIRO_CLI_PATH thành đường dẫn đầy đủ.')
-        generate = partial(run_kiro, executable=executable, timeout=180)
+        generate = partial(run_kiro, executable=None, timeout=180)
 
     lark = chat_id = public_base = None
     if args.lark:
@@ -511,19 +528,28 @@ def main():
         worker_lock = lock_worker(args.database)
     except sqlite3.OperationalError as error:
         parser.error(f'Không mở được worker cho database: {error}.')
-    with closing(worker_lock):
+    with closing(worker_lock), ExitStack() as resources:
         store = Store(args.database)
-        workflow = IntakeWorkflow(executable) if lark else None
+        runner = None
+        if args.engine == 'kiro':
+            try:
+                from runner.remote import RemoteKiro
+                runner = RemoteKiro.from_env(store)
+            except (ImportError, OSError, ValueError) as error:
+                parser.error(f'Không cấu hình được runner: {error}')
+            resources.callback(runner.close)
+        workflow = IntakeWorkflow(None) if lark else None
         repositories = None
         if lark and os.getenv('GITHUB_APP_PRIVATE_KEY_PATH'):
             try:
                 repositories = RepoManager.from_env()
             except ValueError as error:
                 parser.error(str(error))
-        delivery = DeliveryWorkflow(executable, repositories.github, store.permissions) if repositories else None
+        delivery = DeliveryWorkflow(None, repositories.github, store.permissions) if repositories else None
         intake = Intake(store, args.engine, generate, lark=lark, chat_id=chat_id, public_base=public_base,
-                        workflow=workflow, repositories=repositories, admin_auth=admin_auth, delivery=delivery)
-        with LocalServer(('127.0.0.1', args.port), partial(Handler, intake=intake)) as dashboard:
+                        workflow=workflow, repositories=repositories, admin_auth=admin_auth, delivery=delivery,
+                        runner=runner)
+        with LocalServer((args.listen_host, args.port), partial(Handler, intake=intake)) as dashboard:
             intake.dashboard_base = f'http://127.0.0.1:{dashboard.server_port}'
             if public_base:
                 reports = LocalServer(('127.0.0.1', args.report_port), partial(Handler, intake=intake, reports_only=True))

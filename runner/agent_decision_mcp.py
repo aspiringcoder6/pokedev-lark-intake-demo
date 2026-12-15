@@ -1,4 +1,4 @@
-"""Stdio MCP adapter exporting exactly one tool; backend owns all state."""
+"""Stdio MCP adapter for the agent's result submission tool."""
 
 import json
 import os

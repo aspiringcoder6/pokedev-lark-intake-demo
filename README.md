@@ -24,36 +24,36 @@ python app.py
 
 Mở [dashboard](http://127.0.0.1:4317/), chọn **Gửi sự kiện thử → Điền ví dụ → Gửi yêu cầu**. Khi trạng thái chuyển sang **Có hồ sơ**, chọn **Mở hồ sơ** hoặc **Tải HTML**. Chế độ mặc định dùng dữ liệu mẫu và chạy offline. Tin tự nhập cho ra bản khung để thử luồng. Tin ví dụ có bộ yêu cầu, tiêu chí nghiệm thu và kế hoạch chi tiết.
 
-## Thử bằng Kiro CLI
+## Thử Kiro qua runner
 
-Cài Kiro CLI 3.x và đăng nhập bằng `kiro-cli login`. App tìm CLI trong `PATH` và thư mục cài mặc định trên Windows. Dùng `KIRO_CLI_PATH` để chỉ đường dẫn khác. `KIRO_CLI` từ bản demo cũ vẫn được hỗ trợ. Dừng phiên mô phỏng nếu đang chạy, rồi gửi một sự kiện thử trong chế độ Kiro trước khi kết nối Lark.
+Orchestrator giao lượt Kiro qua WebSocket. Runner chạy Kiro headless bằng `KIRO_API_KEY`, đính kèm đúng skill của lượt . Với hồ sơ Lark, kết quả được gửi qua MCP `intake/report_decision`. Orchestrator xác thực kết quả và điều phối các bước tiếp theo. Dùng Docker Compose để thử luồng hồ sơ qua runner.
+
+## Thử hai container orchestrator và runner
+
+Clone [repo runner](https://github.com/PhamPhuck5/pokedev-agent-runner-demo) vào thư mục `../pokedev-agent-runner`, build image rồi chạy orchestrator pilot:
 
 ```powershell
-python app.py --engine kiro
+git clone https://github.com/PhamPhuck5/pokedev-agent-runner-demo.git ../pokedev-agent-runner
+docker build -t pokedev-agent-runner:pilot ../pokedev-agent-runner
+docker compose -f runner/infrastructure/compose.runner-pilot.yaml up --build --abort-on-container-exit --exit-code-from orchestrator
 ```
 
-App dùng client ACP V3 để chạy `kiro-cli acp --agent-engine=v3`. App lưu mã phiên `intake-dossier` của mỗi yêu cầu Lark trong SQLite để nạp lại ở các lượt sau. Dashboard ghi một mốc khi app lưu mã phiên. Profile phục vụ phân tích văn bản, với các công cụ và MCP tắt. App kiểm tra JSON, mã yêu cầu và quan hệ phụ thuộc giữa các đầu việc rồi kết thúc lượt xử lý bằng trang HTML. Bản đề xuất ghi rõ giả định và câu hỏi cần xác nhận. [Tài liệu Kiro ACP](https://kiro.dev/docs/cli/acp/)
-
-Nếu môi trường demo đã đặt `KIRO_API_KEY`, app dùng chế độ headless cho cách xác thực này. Với hồ sơ Lark, app đọc mã phiên từ `stream-json` và dùng `--resume-id` ở lượt kế tiếp. [Tài liệu xác thực Kiro headless](https://kiro.dev/docs/cli/headless/#authentication)
-
-Chạy `python -m unittest` trong thư mục demo để kiểm tra ACP và vòng hỏi đáp Lark với các sự kiện thử.
+Orchestrator tự tạo runner, đợi callback `ready` và WebSocket, gửi `probe`, rồi dọn runner. Pilot chỉ kiểm tra Kiro CLI khởi chạy được và workspace ghi được.
 
 ## Chạy từ nhóm Lark
 
 1. Tạo custom app riêng cho demo trong [Lark Developer Console](https://open.larksuite.com/app). Bật Bot, cấp quyền nhận tin @mention trong nhóm và gửi tin dưới danh nghĩa bot. Chỉ chạy một consumer cho app demo.
-2. Cài SDK và sao chép cấu hình mẫu. Điền `LARK_APP_ID` và `LARK_APP_SECRET` vào `.env`. Giới hạn theo nhóm bằng `LARK_CHAT_ID` nếu cần. Dashboard hiển thị ID nhóm trong chi tiết sự kiện.
+2. Sao chép cấu hình mẫu. Điền `LARK_APP_ID`, `LARK_APP_SECRET` và `KIRO_API_KEY` vào `.env`. Giới hạn theo nhóm bằng `LARK_CHAT_ID` nếu cần. Dashboard hiển thị ID nhóm trong chi tiết sự kiện.
 
    ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
    Copy-Item .env.example .env
    ```
 
-3. Sau khi điền `.env`, kiểm tra cấu hình và khởi động [dashboard live](http://127.0.0.1:4319/).
+3. Cấu hình GitHub App và đặt đường dẫn PEM trong `CATALOG_GITHUB_APP_PEM_FILE`. Khởi động [dashboard live](http://127.0.0.1:4319/) từ checkout orchestrator.
 
    ```powershell
-   .\.venv\Scripts\python.exe start_live.py --check
-   .\.venv\Scripts\python.exe start_live.py
+   docker build -t pokedev-agent-runner:pilot ../pokedev-agent-runner
+   docker compose --env-file .env -f runner/infrastructure/compose.catalog.yaml up --build
    ```
 
 4. Trong Lark Developer Console, chọn **Receive events through long connection** và thêm event `im.message.receive_v1` trong **Events & Callbacks**. Phát hành phiên bản của bot và thêm bot vào nhóm đã cấu hình. [Thiết lập nhận và gửi sự kiện Lark](https://open.larksuite.com/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide/event-subscriptions/faq)

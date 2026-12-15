@@ -465,6 +465,12 @@ class Store:
                     ''', (state, reply_id, request_id))
                 self.log(db, request_id, state, note)
 
+    def runner_finished(self, request_id):
+        with closing(self.connect()) as db:
+            return db.execute('''
+                SELECT 1 FROM requests WHERE id = ? AND in_flight = 0 AND status IN ('ready', 'failed')
+            ''', (request_id,)).fetchone() is not None
+
     def recover(self):
         with closing(self.connect()) as db, db:
             resumed = db.execute('''
