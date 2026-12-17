@@ -27,13 +27,11 @@ class KiroConversation:
 
     def options(self):
         options = {'workspace': self.workspace, 'session_id': self.session_id, 'on_session': self.connected}
-        if self.read_token:
-            options['github_token'] = self.read_token()
         return options
 
     def access_instructions(self):
         if self.read_token:
-            return 'GITHUB_TOKEN chỉ có quyền đọc. Backend thực hiện push, tạo PR và merge.'
+            return 'GitHub MCP Gateway cấp quyền đọc repo. Backend thực hiện push, tạo PR và merge; phiên này không nhận token GitHub.'
         return 'Phiên này dùng dữ liệu trong workspace. Backend điều phối các thao tác GitHub.'
 
 

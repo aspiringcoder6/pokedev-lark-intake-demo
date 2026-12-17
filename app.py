@@ -596,7 +596,7 @@ def main():
 
             def run_catalog(request_id, repos, github_token, save):
                 return asyncio.run(run_catalog_runner(request_id, repos, github_token, catalog_key, save,
-                                                      model=runner.model, login=runner.login))
+                                                      model=runner.model, login=runner.login, github=repositories.github))
 
             catalog_update = CatalogUpdate(store.connect, repositories, store.permissions.can_update_catalog,
                                            run=run_catalog)

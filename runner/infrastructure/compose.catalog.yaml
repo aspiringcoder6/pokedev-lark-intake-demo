@@ -7,6 +7,8 @@ services:
     command: ["python", "app.py", "--engine", "kiro", "--lark", "--listen-host", "0.0.0.0", "--port", "4319", "--database", ".runtime/intake-live.sqlite3"]
     env_file: ../../.env
     environment:
+      MCP_GATEWAY_URL: http://mcp-gateway:8770
+      MCP_GATEWAY_KEY_FILE: /run/gateway-auth/control.key
       CATALOG_RUNNER_ENABLED: "1"
       RUNNER_WORKSPACE_VOLUME: pokedev-dossier-workspaces
       RUNNER_WORKSPACE_ROOT: /app/workspaces
@@ -16,6 +18,7 @@ services:
     ports:
       - 127.0.0.1:4319:4319
     volumes:
+      - gateway-auth:/run/gateway-auth
       - /var/run/docker.sock:/var/run/docker.sock
       - ../../.runtime/catalog-orchestrator:/app/.runtime
       - dossiers:/app/workspaces
@@ -27,9 +30,30 @@ services:
           create_host_path: false
     networks:
       - catalog
+    depends_on:
+      mcp-gateway:
+        condition: service_healthy
+  mcp-gateway:
+    image: pokedev-lark-intake-demo-orchestrator:latest
+    command: ["python", "-m", "runner.mcp_gateway"]
+    environment:
+      MCP_GATEWAY_KEY_FILE: /run/gateway-auth/control.key
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - gateway-auth:/run/gateway-auth:ro
+    networks:
+      - catalog
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8770/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
 networks:
   catalog:
     name: pokedev-runner-catalog
 volumes:
+  gateway-auth:
   dossiers:
     name: pokedev-dossier-workspaces

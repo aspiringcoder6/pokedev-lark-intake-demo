@@ -94,7 +94,7 @@ Profile lập hồ sơ nhận mô tả repo từ Service Catalog. Profile triể
 
 Đặt `GITHUB_APP_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_PRIVATE_KEY_PATH` trong `.env`. PEM phải nằm ngoài repository, ví dụ `%LOCALAPPDATA%\pokedev-lark-intake-demo\secrets\github-app.pem`. `.env` và `*.pem` được ignore. Với nhiều installation, đặt thêm `GITHUB_INSTALLATION_ID`; khi chỉ có một installation, backend tự tìm ID.
 
-`utils/github_auth.py` cung cấp `create_read_token(app)` và `create_write_token(app)`. Hai util yêu cầu subset `contents: read` hoặc `contents: write`; GitHub write bao gồm read. Token được cache trong bộ nhớ, cấp lại trước khi hết hạn. Luồng phân tích chỉ nhận token đọc qua biến môi trường `GITHUB_TOKEN` của tiến trình Kiro; PEM ở backend. Token không nằm trong prompt, URL Git, database hoặc manifest workspace.
+`utils/github_auth.py` cung cấp `create_read_token(app)` và `create_write_token(app)`. Hai util yêu cầu subset `contents: read` hoặc `contents: write`; GitHub write bao gồm read. Token được cache trong bộ nhớ, cấp lại trước khi hết hạn. Luồng phân tích đọc GitHub qua MCP gateway; token GitHub và PEM ở backend. Token không nằm trong prompt, URL Git, database hoặc manifest workspace.
 
 Có thể kiểm tra hai util bằng các lệnh dưới đây; mặc định chỉ in quyền và thời hạn, không in token:
 
@@ -105,7 +105,7 @@ Có thể kiểm tra hai util bằng các lệnh dưới đây; mặc định ch
 
 Nếu cần xuất token để dùng riêng, thêm `--output .env.github-read` hoặc `--output .env.github-write`. Util chỉ tạo file mới và không ghi đè `.env` đang có.
 
-Kiro nhận `GITHUB_TOKEN` có `contents:read` trong phạm vi GitHub App installation và sửa code trong workspace riêng của thread. Backend giữ token `contents:write` và `pull_requests:write` theo từng repo được phép để push, tạo và merge PR. `GITHUB_REPOSITORIES` giới hạn danh sách ứng viên trong Service Catalog, còn việc cấp quyền ghi dùng allow list của người tạo hồ sơ.
+Kiro dùng các tool đọc GitHub qua MCP gateway trong phạm vi GitHub App installation và sửa code trong workspace riêng của thread. Backend giữ token `contents:write` và `pull_requests:write` theo từng repo được phép để push, tạo và merge PR. `GITHUB_REPOSITORIES` giới hạn danh sách ứng viên trong Service Catalog, còn việc cấp quyền ghi dùng allow list của người tạo hồ sơ.
 
 ### Bàn giao kết quả agent qua một tool MCP
 
@@ -199,3 +199,13 @@ Cờ cần approve lấy từ plan task và được đối chiếu lại với 
 Checkpoint lưu trong `requests.workflow_json.execution`: plan task, lượt sửa/review, kết quả kiểm tra, commit, PR, approval và session riêng theo vai trò/task/lượt. Tiếp tục từ phần đã lưu khi app khởi động lại; không chạy lại task đã đạt hoặc tạo lại PR đã có. Các PR merge lần lượt và lưu kết quả từng repo để đối chiếu nếu một repo gặp lỗi.
 
 HTML được lưu tại `documents/<request-id>.html` trong workspace và trong SQLite, phục vụ qua `/reports/<request-id>.html`. Tin tiến độ được xếp vào outbox hiện có, giữ thứ tự theo thread; luồng gửi Lark riêng tiếp tục gửi tiến độ ngay cả khi toàn bộ worker triển khai đang bận.
+
+### MCP Gateway riêng
+
+Compose chạy thêm service `mcp-gateway` trên mạng nội bộ, không mở cổng ra host. Ba nhóm MCP GitHub, `intake/report_decision` và `catalog/update_catalog` đều chuyển lời gọi qua gateway trước khi backend xử lý. WebSocket điều khiển và tool local Kiro giữ nguyên.
+
+Backend đăng ký route cho từng lượt, gắn với IP runner đã được Docker kiểm tra. Runner chỉ nhận URL và credential gateway của route đó. Gateway giữ credential gọi backend; GitHub App PEM và installation token vẫn chỉ nằm ở backend. Backend xác thực gateway bằng control key riêng và đối chiếu danh tính runner được chuyển tiếp. Gọi trực tiếp backend không được chấp nhận khi bật gateway. Route bị thu hồi khi lượt kết thúc; backend cũng hủy invocation và grant GitHub.
+
+Gateway không có bảng quyền riêng. Admin, allow list ghi theo người tạo `/yeucau`, quyền đọc toàn bộ repo installation và quyền cập nhật catalog giữ nguyên. `report_decision` vẫn kiểm tra đúng thread, invocation, bước trong DB và dữ liệu quyết định; `update_catalog` vẫn kiểm tra quyền hiện hành trước khi lưu. Runner nhận năm tool GitHub đọc. Tạo PR/merge vẫn do backend thực hiện theo review/approve và HEAD hiện có; clone/push của backend giữ nguyên.
+
+Compose tự cấu hình `MCP_GATEWAY_URL`, `MCP_GATEWAY_KEY_FILE` và volume control key; không cần thêm key vào `.env`. Khi chạy thủ công, đặt hai biến này và cho gateway/backend dùng chung control key. Origin backend mặc định là `http://orchestrator` với cổng 8766 cho hồ sơ và 8765 cho catalog. Không đặt hai biến này thì các bài test và chế độ chạy trực tiếp vẫn dùng callback nội bộ.

@@ -44,16 +44,16 @@ class GitHubApp:
             raise ValueError('Không ký được JWT GitHub App. Kiểm tra đường dẫn và định dạng PEM.') from None
 
     @staticmethod
-    def request(path, token, body=None, *, method=None):
+    def request(path, token, body=None, *, method=None, accept='application/vnd.github+json'):
         request = Request('https://api.github.com' + path,
                           data=json.dumps(body).encode() if body is not None else None,
                           method=method,
-                          headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json',
+                          headers={'Authorization': f'Bearer {token}', 'Accept': accept,
                                    'X-GitHub-Api-Version': '2026-03-10', 'User-Agent': 'pokedev-intake',
                                    'Content-Type': 'application/json'})
         try:
             with urlopen(request, timeout=30) as response:
-                return json.load(response)
+                return response.read().decode('utf-8') if accept == 'application/vnd.github.diff' else json.load(response)
         except HTTPError as error:
             raise ValueError(f'GitHub API trả HTTP {error.code}. Kiểm tra App, installation và quyền đã cấp.') from None
         except (URLError, TimeoutError):
@@ -71,18 +71,19 @@ class GitHubApp:
             return self.installation_id
 
     def token(self, access):
-        if access not in {'read', 'write'}:
+        if access not in {'read', 'write', 'pull_read'}:
             raise ValueError('Quyền contents chỉ nhận read hoặc write.')
         with self._lock:
             saved = self._tokens.get(access)
             if saved and saved.expires_at > datetime.now(UTC) + timedelta(minutes=2):
                 return saved
             # Explicit permission subset; repo-specific scoping is intentionally deferred.
+            requested = {'contents': 'read', 'pull_requests': 'read'} if access == 'pull_read' else {'contents': access}
             result = self.request(f'/app/installations/{self.installation()}/access_tokens', self.jwt(),
-                                  {'permissions': {'contents': access}})
+                                  {'permissions': requested})
             permissions = result['permissions']
-            if permissions.get('contents') != access or any(
-                key not in {'contents', 'metadata'} and value != 'none' for key, value in permissions.items()
+            if any(permissions.get(key) != value for key, value in requested.items()) or any(
+                key not in {*requested, 'metadata'} and value != 'none' for key, value in permissions.items()
             ):
                 raise ValueError('GitHub trả quyền token khác subset contents đã yêu cầu.')
             saved = InstallationToken(result['token'], datetime.fromisoformat(result['expires_at'].replace('Z', '+00:00')),

@@ -15,6 +15,8 @@ from utils.kiro_login import load_login
 
 from .control import MAX_FRAME_SIZE, RunnerControl
 from .execution import RUNNER_SOURCE
+from .github_gateway import GitHubGateway
+from .mcp_gateway import GatewayClient
 
 
 PORT = 8766
@@ -22,11 +24,13 @@ DECISION_ADAPTER = Path(__file__).with_name('agent_decision_mcp.py')
 
 
 class RemoteKiro:
-    def __init__(self, store, root, api_key, lifecycle, *, port=PORT, gate_wait=10800, model=None, login=None):
+    def __init__(self, store, root, api_key, lifecycle, *, port=PORT, gate_wait=10800, model=None, login=None, github=None):
         self.store, self.root, self.api_key, self.lifecycle = store, root, api_key, lifecycle
         self.port, self.gate_wait = port, gate_wait
         self.model = model
         self.login = login
+        self.github_gateway = GitHubGateway(github, store.permissions, store.connect) if github else None
+        self.mcp_gateway = GatewayClient.from_env(port)
         self.loop = asyncio.new_event_loop()
         self.control = RunnerControl()
         self.instances = {}
@@ -58,8 +62,10 @@ class RemoteKiro:
         if gate_wait <= 0:
             raise ValueError('RUNNER_GATE_WAIT_SECONDS phải lớn hơn 0.')
         root = Path(root).resolve()
+        from utils.github_auth import GitHubApp
+        github = GitHubApp.from_env() if os.getenv('GITHUB_APP_PRIVATE_KEY_PATH') else None
         return cls(store, root, api_key, lambda workspace: WorkspaceDockerLifecycle(volume, root, workspace),
-                   gate_wait=gate_wait, model=os.getenv('KIRO_TEST_MODEL', '').strip() or None, login=login)
+                   gate_wait=gate_wait, model=os.getenv('KIRO_TEST_MODEL', '').strip() or None, login=login, github=github)
 
     def submit(self, operation):
         return asyncio.run_coroutine_threadsafe(operation, self.loop).result()
@@ -68,6 +74,8 @@ class RemoteKiro:
         app = self.control.create_http_app(client_max_size=512 * 1024,
                                            checkpoint_root=self.store.path.parent / 'runner-checkpoints')
         app.router.add_post('/runner/decision/{id}', self.receive_decision)
+        if self.github_gateway:
+            self.github_gateway.add_routes(app, self.authorize_tool)
         self.server = web.AppRunner(app, shutdown_timeout=2)
         await self.server.setup()
         try:
@@ -80,7 +88,7 @@ class RemoteKiro:
         invocation = self.decisions.get(request.match_info['id'])
         if invocation is None:
             raise web.HTTPForbidden()
-        self.control.matching_runner(request, invocation.channel.request_id)
+        self.authorize_tool(request, invocation.channel.request_id)
         authorization = request.headers.get('Authorization', '').encode('utf-8', errors='surrogateescape')
         if not hmac.compare_digest(authorization, f'Bearer {invocation.secret}'.encode('ascii')):
             raise web.HTTPForbidden()
@@ -89,6 +97,11 @@ class RemoteKiro:
         except ValueError as error:
             return web.json_response({'error': str(error)}, status=400)
         return web.json_response(result)
+
+    def authorize_tool(self, request, request_id):
+        if self.mcp_gateway:
+            return self.mcp_gateway.authorize(self.control, request, request_id)
+        return self.control.matching_runner(request, str(request_id))
 
     def workspace(self, job, repositories=None):
         if repositories is not None:
@@ -120,18 +133,38 @@ class RemoteKiro:
         request_id = UUID(job['id'])
         async with self.locks.setdefault(request_id, asyncio.Lock()):
             await self.ensure(job, workspace)
-            lifecycle, _ = self.instances[request_id]
+            lifecycle, handle = self.instances[request_id]
             await asyncio.to_thread(lifecycle.allow_workspace_access)
             if invocation is not None:
                 self.decisions[invocation.id] = invocation
+            grant_id = None
+            routes = []
             try:
+                if name == 'kiro_turn' and self.github_gateway:
+                    grant_id, grant = await asyncio.to_thread(self.github_gateway.issue, str(request_id),
+                                                             requester_id=job.get('requester_id'))
+                    payload = payload | {'github_gateway': grant}
+                    if self.mcp_gateway:
+                        route, credential = await self.mcp_gateway.register(request_id, handle.peer_ip,
+                                                                          grant['path'], grant['secret'], kind='github')
+                        routes.append(route)
+                        payload = payload | {'github_gateway': credential}
+                if invocation is not None and self.mcp_gateway:
+                    route, credential = await self.mcp_gateway.register(request_id, handle.peer_ip,
+                        '/runner/decision/' + invocation.id, invocation.secret, kind='decision')
+                    routes.append(route)
+                    payload = payload | {'decision': payload['decision'] | credential}
                 return await self.control.dispatch_result(request_id, name, payload=payload, timeout=timeout)
             except (RuntimeError, ConnectionError, TimeoutError):
                 await self.remove(request_id)
                 raise
             finally:
+                if grant_id:
+                    self.github_gateway.revoke(grant_id)
                 if invocation is not None:
                     self.decisions.pop(invocation.id, None)
+                if routes:
+                    await asyncio.gather(*(self.mcp_gateway.revoke(route) for route in routes), return_exceptions=True)
 
     async def invoke(self, job, workspace, payload, invocation):
         try:
@@ -171,7 +204,7 @@ class RemoteKiro:
             raise ValueError('Lượt Kiro dùng workspace khác hồ sơ đã cấp.')
         selected, files = self.resources(agent)
         payload = {'agent': dict(agent, resources=selected), 'skills': files,
-                   'session_id': session_id, 'github_token': github_token, 'kiro_api_key': self.api_key,
+                   'session_id': session_id, 'kiro_api_key': self.api_key,
                    'kiro_model': self.model}
         if self.login:
             payload['kiro_login'] = self.login
