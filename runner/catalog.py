@@ -119,7 +119,7 @@ async def run_catalog_runner(request_id, repositories, github_token, kiro_api_ke
         if proxy:
             return proxy.authorize(control, request, request_id)
         return control.matching_runner(request, str(request_id))
-    lifecycle = CatalogDockerLifecycle()
+    lifecycle = CatalogDockerLifecycle(kiro_api_key=kiro_api_key, kiro_login=login)
     result = CatalogResult(request_id, save)
     app = result.create_http_app(lambda request: authorize(request, request_id),
                                  app=control.create_http_app(client_max_size=512 * 1024))
@@ -144,9 +144,8 @@ async def run_catalog_runner(request_id, repositories, github_token, kiro_api_ke
             decision = {'decision_secret': credential['secret'], 'decision_url': credential['url']}
         try:
             await control.dispatch(request_id, 'update_catalog', payload={
-                'repositories': repositories, 'github_gateway': grant, 'kiro_api_key': kiro_api_key,
+                'repositories': repositories, 'github_gateway': grant,
                 **decision, 'kiro_model': model,
-                'kiro_login': login,
             }, timeout=None)
         except (ConnectionError, RuntimeError, TimeoutError):
             if result.accepted is None:

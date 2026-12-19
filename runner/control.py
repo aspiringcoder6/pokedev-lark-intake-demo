@@ -100,17 +100,18 @@ class RunnerControl:
             add_checkpoint_routes(app, self, checkpoint_root)
         return app
 
-    async def save_checkpoint(self, request_id: UUID, checkpoint_id: UUID, *, timeout=150) -> UUID:
+    async def save_checkpoint(self, request_id: UUID, checkpoint_id: UUID, *, session_id, timeout=150) -> UUID:
         if self.checkpoint_root is None:
             raise RuntimeError('Runner checkpoint storage is unavailable')
         saved = await self.dispatch(request_id, 'save_checkpoint',
-                                    payload={'checkpoint_id': str(checkpoint_id)}, timeout=timeout)
+                                    payload={'checkpoint_id': str(checkpoint_id), 'session_id': session_id},
+                                    timeout=timeout)
         if not saved or not checkpoint_file(self.checkpoint_root, request_id, checkpoint_id).is_file():
             raise RuntimeError('Runner failed to save its checkpoint')
         return checkpoint_id
 
-    async def ask(self, store, request_id: UUID, text: str, *, gate=None) -> None:
-        checkpoint_id = await self.save_checkpoint(request_id, uuid4())
+    async def ask(self, store, request_id: UUID, text: str, *, gate=None, session_id) -> None:
+        checkpoint_id = await self.save_checkpoint(request_id, uuid4(), session_id=session_id)
         await asyncio.to_thread(store.ask, str(request_id), text, gate=gate, runner_checkpoint=checkpoint_id)
 
     def matching_runner(self, request: web.Request, raw_id: str) -> RunnerConnection:

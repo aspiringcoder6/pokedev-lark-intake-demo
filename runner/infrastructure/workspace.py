@@ -4,15 +4,16 @@ import os
 import re
 
 from ..control import RunnerHandle
-from ..execution import RUNNER_SOURCE
 from .docker import DockerLifecycle
 
 
 class WorkspaceDockerLifecycle(DockerLifecycle):
     network = 'pokedev-runner-catalog'
+    control_url = 'http://orchestrator:8766'
+    turn_workspace = '/dossier'
 
-    def __init__(self, volume, root, workspace):
-        super().__init__()
+    def __init__(self, volume, root, workspace, *, kiro_api_key=None, kiro_login=None):
+        super().__init__(kiro_api_key=kiro_api_key, kiro_login=kiro_login)
         self.volume = volume
         self.workspace = workspace.resolve()
         self.subpath = self.workspace.relative_to(root.resolve()).as_posix()
@@ -35,10 +36,8 @@ class WorkspaceDockerLifecycle(DockerLifecycle):
 
     def run_arguments(self, request_id, attempt_id):
         args = super().run_arguments(request_id, attempt_id)
-        mount = f'type=volume,src={self.volume},dst={RUNNER_SOURCE},volume-subpath={self.subpath},volume-nocopy'
-        return [*args[:-1], '--label', 'pokedev.workspace=1', '--mount', mount,
-                '--env', 'CONTROL_URL=http://orchestrator:8766',
-                '--env', f'RUNNER_TURN_WORKSPACE={RUNNER_SOURCE}', args[-1]]
+        mount = f'type=volume,src={self.volume},dst={self.turn_workspace},volume-subpath={self.subpath},volume-nocopy'
+        return [*args[:-1], '--label', 'pokedev.workspace=1', '--mount', mount, args[-1]]
 
     def start(self, request_id):
         self.allow_workspace_access()
@@ -50,7 +49,7 @@ class WorkspaceDockerLifecycle(DockerLifecycle):
         return super().start(request_id)
 
     def valid_mounts(self, mounts):
-        workspace = [mount for mount in mounts if mount.get('Destination') == RUNNER_SOURCE]
+        workspace = [mount for mount in mounts if mount.get('Destination') == self.turn_workspace]
         return (len(workspace) == 1 and workspace[0].get('Type') == 'volume'
                 and workspace[0].get('Name') == self.volume and workspace[0].get('RW') is True
                 and super().valid_mounts([mount for mount in mounts if mount not in workspace]))

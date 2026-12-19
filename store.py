@@ -371,6 +371,11 @@ class Store:
             ''', (request_id, session_id))
             self.log(db, request_id, 'kiro_session', 'Đã lưu phiên Kiro với agent lập hồ sơ.')
 
+    def kiro_session_id(self, request_id):
+        with closing(self.connect()) as db:
+            row = db.execute('SELECT session_id FROM kiro_sessions WHERE request_id = ?', (request_id,)).fetchone()
+            return row['session_id'] if row else None
+
     def step(self, request_id, stage, detail):
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')

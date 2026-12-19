@@ -2,38 +2,49 @@
 
 from ipaddress import IPv4Address
 import json
+import os
 import subprocess
 from uuid import UUID, uuid4
 
 
 from ..control import RunnerHandle
+from .container_env import RunnerContainerEnv
 
 
 class DockerLifecycle:
     network = 'pokedev-runner-pilot'
     image = 'pokedev-agent-runner:pilot'
+    control_url = None
+    turn_workspace = None
 
-    def __init__(self, execute=subprocess.run):
+    def __init__(self, execute=subprocess.run, *, kiro_api_key=None, kiro_login=None):
         self.execute = execute
+        self.kiro_api_key = kiro_api_key
+        self.kiro_login = kiro_login
 
     @staticmethod
     def container_name(request_id: UUID) -> str:
         return f'pokedev-runner-{UUID(str(request_id)).hex}'
 
-    @classmethod
-    def run_arguments(cls, request_id: UUID, attempt_id: UUID) -> list[str]:
+    def container_env(self, request_id: UUID) -> RunnerContainerEnv:
+        return RunnerContainerEnv(request_id, control_url=self.control_url, turn_workspace=self.turn_workspace,
+                                  kiro_api_key=self.kiro_api_key, kiro_login=self.kiro_login)
+
+    def run_arguments(self, request_id: UUID, attempt_id: UUID) -> list[str]:
+        env = self.container_env(request_id)
         return [
-            'docker', 'run', '-d', '--name', cls.container_name(request_id),
-            '--network', cls.network, '--pull', 'never', '--label', 'pokedev.pilot=runner',
+            'docker', 'run', '-d', '--name', self.container_name(request_id),
+            '--network', self.network, '--pull', 'never', '--label', 'pokedev.pilot=runner',
             '--label', f'pokedev.pilot.attempt={attempt_id}', '--cap-drop=ALL',
             '--security-opt=no-new-privileges', '--read-only', '--user', '10001:10001',
             '--tmpfs', '/workspace:rw,nosuid,nodev,noexec,uid=10001,gid=10001,mode=0700',
-            '--env', f'REQUEST_ID={request_id}', cls.image,
+            *env.docker_arguments(), self.image,
         ]
 
-    def run(self, argv: list[str], timeout: float = 15):
+    def run(self, argv: list[str], timeout: float = 15, *, credentials=None):
+        options = {'env': os.environ | credentials} if credentials else {}
         result = self.execute(argv, shell=False, capture_output=True, timeout=timeout,
-                              text=True, encoding='utf-8', errors='replace', check=False)
+                              text=True, encoding='utf-8', errors='replace', check=False, **options)
         if result.returncode:
             raise RuntimeError(f'Docker {argv[1]} failed with exit code {result.returncode}')
         return result
@@ -46,7 +57,9 @@ class DockerLifecycle:
         attempt = uuid4()
         container_id = ''
         try:
-            container_id = self.run(self.run_arguments(request_id, attempt), timeout=30).stdout.strip()
+            credentials = self.container_env(request_id).credential_environment()
+            container_id = self.run(self.run_arguments(request_id, attempt), timeout=30,
+                                    credentials=credentials).stdout.strip()
             if not container_id:
                 raise RuntimeError('Docker did not return a container ID')
             state = self.inspect(container_id)
@@ -102,8 +115,7 @@ class CatalogDockerLifecycle(DockerLifecycle):
     def container_name(request_id):
         return 'pokedev-catalog-update'
 
-    @classmethod
-    def run_arguments(cls, request_id, attempt_id):
+    def run_arguments(self, request_id, attempt_id):
         args = super().run_arguments(request_id, attempt_id)
         return [*args[:-1], '--label', 'pokedev.catalog=update', args[-1]]
 

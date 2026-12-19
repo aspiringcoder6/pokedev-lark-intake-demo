@@ -8,4 +8,5 @@ runner/**
 !runner/infrastructure/
 !runner/infrastructure/__init__.py
 !runner/infrastructure/docker.py
+!runner/infrastructure/container_env.py
 !runner/infrastructure/pilot.py

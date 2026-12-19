@@ -7,7 +7,6 @@ from typing import Callable
 
 
 REMOTE_CLI = ContextVar('remote_kiro_cli', default=None)
-RUNNER_SOURCE = '/dossier'
 
 
 @dataclass

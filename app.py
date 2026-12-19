@@ -590,7 +590,7 @@ def main():
             import asyncio
             from runner.catalog import CatalogUpdate, run_catalog_runner
 
-            catalog_key = '' if runner.login else os.getenv('KIRO_API_KEY', '').strip()
+            catalog_key = '' if runner.login else runner.api_key
             if not catalog_key and not runner.login:
                 parser.error('CATALOG_RUNNER_ENABLED cần KIRO_API_KEY hoặc KIRO_LOGIN_PATH.')
 

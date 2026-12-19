@@ -14,7 +14,6 @@ from skill_steps import ROOT, SKILLS
 from utils.kiro_login import load_login
 
 from .control import MAX_FRAME_SIZE, RunnerControl
-from .execution import RUNNER_SOURCE
 from .github_gateway import GitHubGateway
 from .mcp_gateway import GatewayClient
 
@@ -35,6 +34,7 @@ class RemoteKiro:
         self.control = RunnerControl()
         self.instances = {}
         self.locks = {}
+        self.sessions = {}
         self.decisions = {}
         self.timers = {}
         self.thread = Thread(target=self.loop.run_forever, name='runner-control', daemon=True)
@@ -64,7 +64,9 @@ class RemoteKiro:
         root = Path(root).resolve()
         from utils.github_auth import GitHubApp
         github = GitHubApp.from_env() if os.getenv('GITHUB_APP_PRIVATE_KEY_PATH') else None
-        return cls(store, root, api_key, lambda workspace: WorkspaceDockerLifecycle(volume, root, workspace),
+        return cls(store, root, api_key,
+                   lambda workspace: WorkspaceDockerLifecycle(volume, root, workspace,
+                                                             kiro_api_key=api_key, kiro_login=login),
                    gate_wait=gate_wait, model=os.getenv('KIRO_TEST_MODEL', '').strip() or None, login=login, github=github)
 
     def submit(self, operation):
@@ -204,18 +206,15 @@ class RemoteKiro:
             raise ValueError('Lượt Kiro dùng workspace khác hồ sơ đã cấp.')
         selected, files = self.resources(agent)
         payload = {'agent': dict(agent, resources=selected), 'skills': files,
-                   'session_id': session_id, 'kiro_api_key': self.api_key,
-                   'kiro_model': self.model}
-        if self.login:
-            payload['kiro_login'] = self.login
-            payload['kiro_api_key'] = ''
+                   'session_id': session_id, 'kiro_model': self.model}
 
         def run(prompt, invocation=None):
-            payload['prompt'] = prompt.replace(base.as_posix(), RUNNER_SOURCE).replace(str(base), RUNNER_SOURCE)
+            payload['prompt'] = prompt
             if len(json.dumps(payload).encode('utf-8')) >= MAX_FRAME_SIZE - 1024:
                 raise ValueError('Prompt và tài liệu vượt giới hạn đầu vào runner.')
             result = self.submit(self.invoke(job, base, payload, invocation))
             if on_session and isinstance(result.get('session_id'), str) and result['session_id']:
+                self.sessions[job['id']] = result['session_id']
                 on_session(result['session_id'])
             return result
 
@@ -246,7 +245,10 @@ class RemoteKiro:
         request_id = UUID(job['id'])
         async with self.locks.setdefault(request_id, asyncio.Lock()):
             await self.ensure(job, workspace)
-            await self.control.ask(self.store, request_id, text, gate=gate)
+            session_id = (self.sessions.get(job['id'])
+                          or await asyncio.to_thread(self.store.kiro_session_id, job['id'])
+                          or job.get('kiro_session_id'))
+            await self.control.ask(self.store, request_id, text, gate=gate, session_id=session_id)
 
     def question_sent(self, request_id, sequence):
         self.loop.call_soon_threadsafe(self.arm_gate, UUID(request_id), sequence)

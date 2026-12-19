@@ -8,4 +8,5 @@ COPY runner/requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 COPY runner/__init__.py runner/control.py runner/checkpoint.py ./runner/
 COPY runner/infrastructure/__init__.py runner/infrastructure/docker.py runner/infrastructure/pilot.py ./runner/infrastructure/
+COPY runner/infrastructure/container_env.py ./runner/infrastructure/
 CMD ["python", "-m", "runner.infrastructure.pilot"]
