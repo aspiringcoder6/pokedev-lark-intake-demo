@@ -12,7 +12,7 @@ MAX_CHECKPOINT_BYTES = 512 * 1024 * 1024
 
 
 def checkpoint_file(root, request_id, checkpoint_id):
-    return Path(root) / str(request_id) / f'{checkpoint_id}.tar'
+    return Path(root) / str(request_id) / f'{checkpoint_id}.json'
 
 
 def add_checkpoint_routes(app, control, root):
