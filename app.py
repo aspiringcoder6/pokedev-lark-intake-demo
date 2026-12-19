@@ -203,7 +203,7 @@ class Intake:
                     else:
                         result = self.workflow(job, step=partial(self.store.step, request_id), on_session=session,
                                                checkpoint=partial(self.store.checkpoint, request_id),
-                                               repositories=self.repositories)
+                                               repositories=self.repositories, permissions=self.store.permissions)
                         if isinstance(result, IntakeQuestion):
                             ask(result.text, gate=result.gate)
                             return

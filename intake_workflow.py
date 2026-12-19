@@ -143,7 +143,7 @@ class IntakeWorkflow:
             run['data'].update(phase=phase, state=state, gate=gate, input_sequence=run['input_sequence'])
             run['save'](run['data'])
 
-    def __call__(self, job, *, step, on_session, checkpoint=None, repositories=None):
+    def __call__(self, job, *, step, on_session, checkpoint=None, repositories=None, permissions=None):
         data = job.get('workflow') or {}
         # Remove obsolete memoized model responses from checkpoints written by older versions.
         if 'cache' in data:
@@ -168,7 +168,36 @@ class IntakeWorkflow:
                         on_session, skill_step='selecting_repos', validate=validate_repositories,
                     )
                     return result['repositories']
-                data['repositories'] = repositories.prepare(job, select, step)
+                pending = None
+
+                def confirm(names):
+                    nonlocal pending
+                    if data.get('confirmed_repositories') == names:
+                        return True
+                    gate = {'kind': 'repository_confirmation', 'repositories': names}
+                    requester_id = job.get('requester_id')
+                    if requester_id and job.get('skill_gate') == gate and any(
+                        turn['sender_id'] == requester_id and turn['text'].strip() == '/chot'
+                        for turn in job.get('new_answer_turns', [])
+                    ):
+                        data['confirmed_repositories'] = names
+                        RUN.get()['save'](data)
+                        return True
+                    user = permissions.get(requester_id) if permissions else None
+                    writable = {name.casefold() for name in user['write_repositories']} if user else set()
+                    lines = [f"- {name} ({'có quyền ghi' if name.casefold() in writable else 'chưa có quyền ghi'})"
+                             for name in names]
+                    pending = IntakeQuestion(
+                        'Các repo dự kiến dùng cho hồ sơ:\n' + '\n'.join(lines)
+                        + '\n\nNgười tạo hồ sơ @mention bot và gửi /chot trong thread này để xác nhận danh sách.',
+                        gate,
+                    )
+                    return False
+
+                checkout = repositories.prepare(job, select, step, confirm=confirm)
+                if pending is not None:
+                    return pending
+                data['repositories'] = checkout
                 RUN.get()['save'](data)
             return self.advance(job, step, on_session, data)
         finally:

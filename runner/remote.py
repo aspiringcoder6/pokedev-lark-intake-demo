@@ -244,10 +244,13 @@ class RemoteKiro:
     async def ask(self, job, workspace, text, gate):
         request_id = UUID(job['id'])
         async with self.locks.setdefault(request_id, asyncio.Lock()):
-            await self.ensure(job, workspace)
             session_id = (self.sessions.get(job['id'])
                           or await asyncio.to_thread(self.store.kiro_session_id, job['id'])
                           or job.get('kiro_session_id'))
+            if not session_id and gate and gate['kind'] == 'repository_confirmation':
+                await asyncio.to_thread(self.store.ask, str(request_id), text, gate=gate)
+                return
+            await self.ensure(job, workspace)
             await self.control.ask(self.store, request_id, text, gate=gate, session_id=session_id)
 
     def question_sent(self, request_id, sequence):

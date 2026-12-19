@@ -206,6 +206,7 @@ class Store:
         request_id, status = matches[0]
         current = db.execute('SELECT requester_id, workflow_json FROM requests WHERE id = ?', (request_id,)).fetchone()
         execution = (json.loads(current['workflow_json']) if current['workflow_json'] else {}).get('execution')
+        sender_id = None
         if execution:
             # Execution accepts user input only at the merge approval gate, from the request owner.
             if execution['phase'] != 'awaiting_approval' or event['message'].strip() != '/chot':
@@ -221,9 +222,17 @@ class Store:
                     AND t.delivery IN ('sending', 'sent', 'unconfirmed')
                 ORDER BY t.sequence DESC LIMIT 1
             ''', (request_id,)).fetchone()
-            if (status != 'awaiting_answer' or not active_gate or not active_gate['payload']
-                    or json.loads(active_gate['payload'])['kind'] not in {'confirmation', 'choice', 'merge_approval'}):
+            if status != 'awaiting_answer' or not active_gate or not active_gate['payload']:
                 return None
+            kind = json.loads(active_gate['payload'])['kind']
+            if kind not in {'confirmation', 'choice', 'merge_approval', 'repository_confirmation'}:
+                return None
+            if kind == 'repository_confirmation':
+                if event['message'].strip() != '/chot' or not current['requester_id']:
+                    return None
+                sender_id = self.permissions.remember_sender(db, event)
+                if sender_id != current['requester_id']:
+                    return None
             parent = event.get('parent_id')
             if parent and parent != active_gate['message_id'] and db.execute('''
                 SELECT 1 FROM lark_turns WHERE request_id = ? AND message_id = ?
@@ -233,7 +242,8 @@ class Store:
                 return None
         if not self.bind_thread(db, request_id, event.get('thread_id')):
             return None
-        sender_id = self.permissions.remember_sender(db, event)
+        if sender_id is None:
+            sender_id = self.permissions.remember_sender(db, event)
         db.execute('''
             INSERT INTO lark_turns(request_id, kind, text, created, event_id, message_id, thread_id, sender_id)
             VALUES (?, 'answer', ?, ?, ?, ?, ?, ?)
@@ -415,6 +425,7 @@ class Store:
                 detail = {
                     'confirmation': 'Đang chờ người dùng xác nhận nội dung hồ sơ.',
                     'choice': 'Đang chờ người dùng chọn phương án để lập kế hoạch.',
+                    'repository_confirmation': 'Đang chờ người tạo hồ sơ xác nhận danh sách repo.',
                     'merge_approval': 'Đang chờ người tạo hồ sơ approve kết quả trước khi merge.',
                 }.get(gate['kind'] if gate else None, 'Kiro cần thông tin bổ sung để lập hồ sơ.')
                 self.log(db, request_id, 'awaiting_answer', detail)

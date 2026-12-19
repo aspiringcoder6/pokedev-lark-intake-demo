@@ -175,7 +175,7 @@ class RepoManager:
         write_json(workspace / 'workspace.json', current)
         return current
 
-    def prepare(self, job, select, step):
+    def prepare(self, job, select, step, *, confirm):
         workspace = self.workspace(job['chat_id'], job['thread_id'])
         with self.lock(f'workspace:{workspace}'):
             manifest = workspace / 'workspace.json'
@@ -195,6 +195,9 @@ class RepoManager:
                     raise ValueError('Chưa xác định được repo hợp lệ cho yêu cầu.')
                 chosen = [known[name] for name in names]
                 write_json(selection, chosen)
+
+            if not confirm([repo['name'] for repo in chosen]):
+                return None
 
             checkouts = []
             accessible = None
