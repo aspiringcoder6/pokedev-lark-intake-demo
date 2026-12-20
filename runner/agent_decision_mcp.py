@@ -39,6 +39,12 @@ def call(arguments):
 def main():
     sys.stdin.reconfigure(encoding='utf-8')
     sys.stdout.reconfigure(encoding='utf-8')
+    tool = TOOL
+    if schema := os.getenv('INTAKE_DECISION_SCHEMA'):
+        inputs = TOOL['inputSchema']
+        tool = TOOL | {'inputSchema': inputs | {
+            'properties': inputs['properties'] | {'decision': json.loads(schema)},
+        }}
     for line in sys.stdin:
         message = {}
         try:
@@ -50,7 +56,7 @@ def main():
                 result = {'protocolVersion': params.get('protocolVersion', '2024-11-05'),
                           'capabilities': {'tools': {}}, 'serverInfo': {'name': 'intake', 'version': '1.0.0'}}
             elif method == 'tools/list':
-                result = {'tools': [TOOL]}
+                result = {'tools': [tool]}
             elif method == 'tools/call' and params.get('name') == TOOL['name']:
                 result = call(params.get('arguments', {}))
             elif method == 'ping':

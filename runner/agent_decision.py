@@ -12,6 +12,19 @@ from threading import Event, Thread
 from uuid import uuid4
 
 
+def schema_from_example(example):
+    if isinstance(example, dict):
+        return {
+            'type': 'object',
+            'properties': {key: schema_from_example(value) for key, value in example.items()},
+            'required': list(example),
+            'additionalProperties': False,
+        }
+    if isinstance(example, list):
+        return {'type': 'array', 'items': schema_from_example(example[0] if example else '')}
+    return {'type': 'boolean' if isinstance(example, bool) else 'string'}
+
+
 class DecisionChannel:
     def __init__(self, database, request_id, thread_id):
         self.database, self.request_id, self.thread_id = str(database), request_id, thread_id
@@ -27,13 +40,14 @@ class DecisionChannel:
         db.row_factory = sqlite3.Row
         return db
 
-    def invocation(self, step, validate, key=None):
-        return DecisionInvocation(self, step, validate, key)
+    def invocation(self, step, validate, key=None, *, schemas=()):
+        return DecisionInvocation(self, step, validate, key, schemas)
 
 
 class DecisionInvocation:
-    def __init__(self, channel, step, validate, key):
+    def __init__(self, channel, step, validate, key, schemas=()):
         self.channel, self.step, self.validate, self.key = channel, step, validate, key
+        self.schemas = tuple(schema_from_example(example) for example in schemas)
         self.id, self.secret = str(uuid4()), secrets.token_urlsafe(32)
         self.completed = Event()
 
@@ -131,6 +145,11 @@ class DecisionInvocation:
             'env': {'INTAKE_DECISION_URL': '${INTAKE_DECISION_URL}',
                     'INTAKE_DECISION_SECRET': '${INTAKE_DECISION_SECRET}'},
         }}
+        if self.schemas:
+            schema = self.schemas[0] if len(self.schemas) == 1 else {'type': 'object', 'oneOf': self.schemas}
+            serialized = json.dumps(schema, ensure_ascii=False)
+            env['INTAKE_DECISION_SCHEMA'] = serialized
+            profile['mcpServers']['intake']['env']['INTAKE_DECISION_SCHEMA'] = serialized
         profile['includeMcpJson'] = False
         profile['includePowers'] = False
         profile['tools'] = [*agent.get('tools', []), '@intake/report_decision']
