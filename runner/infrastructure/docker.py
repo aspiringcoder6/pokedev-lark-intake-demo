@@ -38,6 +38,7 @@ class DockerLifecycle:
             '--label', f'pokedev.pilot.attempt={attempt_id}', '--cap-drop=ALL',
             '--security-opt=no-new-privileges', '--read-only', '--user', '10001:10001',
             '--tmpfs', '/workspace:rw,nosuid,nodev,noexec,uid=10001,gid=10001,mode=0700',
+            '--tmpfs', '/run/kiro-runtime:rw,nosuid,nodev,exec,uid=10001,gid=10001,mode=0700',
             *env.docker_arguments(), self.image,
         ]
 
@@ -102,7 +103,8 @@ class DockerLifecycle:
             raise RuntimeError('Runner container isolation does not match the pilot configuration')
 
     def valid_mounts(self, mounts) -> bool:
-        return all(mount.get('Type') == 'tmpfs' and mount.get('Destination') == '/workspace' for mount in mounts)
+        return all(mount.get('Type') == 'tmpfs'
+                   and mount.get('Destination') in {'/workspace', '/run/kiro-runtime'} for mount in mounts)
 
     def remove(self, handle: RunnerHandle) -> None:
         self.run(['docker', 'rm', '-f', handle.container_id])
