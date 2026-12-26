@@ -12,7 +12,7 @@
       ]
     },
     "specify": {
-      "instruction": "Nhận cả hai nhánh và áp dụng nhánh trong routing. Spec Kit dùng speckit-specify. OpenSpec dùng openspec-new-change và openspec-continue-change cho proposal/spec. Trong demo chỉ phân tích theo chỉ dẫn, không tạo native artifact hoặc tự chạy hook.",
+      "instruction": "Áp dụng nhánh đã chọn trong routing. Khi đủ thông tin, lưu đặc tả vào documents/spec.md và proposal OpenSpec nếu có vào documents/proposal.md. Chỉ dùng phương pháp phân tích của skill; không scaffold dự án hoặc chạy hook.",
       "skills": [
         "speckit-specify",
         "openspec-new-change",
@@ -22,7 +22,7 @@
       ]
     },
     "design": {
-      "instruction": "Thiết kế theo nhánh đã chọn: speckit-plan hoặc openspec-continue-change. Dùng codebase-design; chỉ dùng improve-codebase-architecture nếu có nhu cầu cải thiện kiến trúc. Giữ các giả định chưa kiểm chứng và so sánh các phương án phù hợp.",
+      "instruction": "Thiết kế theo nhánh đã chọn: speckit-plan hoặc openspec-continue-change. Dùng codebase-design; chỉ dùng improve-codebase-architecture nếu cần. Lưu tài liệu thiết kế vào documents/design.md. Giữ các giả định chưa kiểm chứng và so sánh các phương án phù hợp.",
       "skills": [
         "codebase-design",
         "improve-codebase-architecture",
@@ -31,7 +31,7 @@
       ]
     },
     "tasks": {
-      "instruction": "Chia task bằng speckit-tasks hoặc openspec-continue-change theo nhánh đã chọn. Dùng writing-plans để nêu bước thực hiện, sản phẩm, phụ thuộc và cách kiểm chứng. Chưa triển khai code.",
+      "instruction": "Chia task theo nhánh đã chọn. Dùng writing-plans để nêu bước thực hiện, sản phẩm, phụ thuộc và cách kiểm chứng. Lưu kế hoạch tổng thể vào documents/plan.md và danh sách task vào documents/tasks.md. Chưa triển khai code.",
       "skills": [
         "speckit-tasks",
         "openspec-continue-change",
@@ -39,7 +39,7 @@
       ]
     },
     "test_plan": {
-      "instruction": "Lập kế hoạch kiểm thử theo yêu cầu và tiêu chí nghiệm thu; với bug phải có regression test. Không tuyên bố test đã chạy.",
+      "instruction": "Lập kế hoạch kiểm thử theo yêu cầu và tiêu chí nghiệm thu; với bug phải có regression test. Lưu kế hoạch kiểm thử vào documents/test-plan.md. Không tuyên bố test đã chạy.",
       "skills": [
         "qa-test-planner"
       ]
@@ -52,11 +52,11 @@
       ]
     },
     "implementation_readiness": {
-      "instruction": "Sau plan tổng thể, đánh giá có nên triển khai ngay theo domain và tech. Phân biệt nhiều task của một feature với nhiều feature độc lập; đối chiếu codebase và các điều kiện cần làm trước. Chỉ đọc, nêu căn cứ và lý do nên thực hiện ngay hoặc hoãn/chia nhỏ, không tự mở rộng yêu cầu.",
+      "instruction": "Sau plan tổng thể, đánh giá có nên triển khai ngay theo domain và tech. Phân biệt nhiều task của một feature với nhiều feature độc lập; đối chiếu codebase và các điều kiện cần làm trước. Chỉ đọc checkout, ghi đánh giá vào documents/implementation-readiness.md và không tự mở rộng yêu cầu.",
       "skills": ["domain-modeling", "codebase-design"]
     },
     "task_plans": {
-      "instruction": "Chi tiết hóa các task đã có: repo cần sửa, bước thực hiện, tiêu chí nghiệm thu, lệnh kiểm tra và đánh giá cần người approve. Không thêm cổng xác nhận kế hoạch.",
+      "instruction": "Chi tiết hóa các task đã có: repo cần sửa, bước thực hiện, tiêu chí nghiệm thu, lệnh kiểm tra và đánh giá cần người approve. Lưu plan chi tiết của từng task vào documents/task-<task-id>.md theo ID của task. Không thêm cổng xác nhận kế hoạch.",
       "skills": [
         "writing-plans",
         "qa-test-planner"
@@ -78,7 +78,7 @@
       ]
     },
     "review_task": {
-      "instruction": "Reviewer độc lập kiểm tra spec compliance và code quality của task, dựa vào diff, code thực tế và log kiểm tra. Chỉ đọc, không sửa code, không tự approve thay con người.",
+      "instruction": "Reviewer độc lập kiểm tra spec compliance và code quality của task, dựa vào diff, code thực tế và log kiểm tra. Chỉ đọc checkout, lưu ghi chú review vào documents/review-<task-id>.md và không tự approve thay con người.",
       "skills": [
         "requesting-code-review",
         "verification-before-completion"

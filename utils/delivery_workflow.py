@@ -42,24 +42,22 @@ class DeliveryWorkflow:
             allowed = self.allowed(job)
             if any(name.casefold() not in allowed for name in writable):
                 raise ValueError('Allow list đã đổi trước khi cấp quyền sửa workspace.')
-        tools = ['read', 'write', 'shell'] if writable else ['read']
+        tools = ['shell'] if writable else []
         commands = [' '.join(validate_command(check['command'])) for check in context.get('task', {}).get('checks', [])]
         rules = [{'capability': 'fs_read', 'match': ['repos/**'], 'effect': 'allow'}]
         if writable:
-            rules.append({'capability': 'fs_write', 'match': [
-                'repos/' + name + '/**' for name in writable], 'effect': 'allow'})
             rules.append({'capability': 'shell', 'match': commands, 'effect': 'allow'})
         rules.extend([
-            {'capability': 'fs_write', 'match': ['**/.git/**', '**/.kiro/**', '**/.env', '**/*.pem'], 'effect': 'deny'},
             {'capability': 'shell', 'match': ['**'], 'exclude': commands if writable else [], 'effect': 'deny'},
             {'capability': 'subagent', 'match': ['**'], 'effect': 'deny'},
         ])
         agent, instructions, _ = agent_for_steps(AGENT | {
             'name': 'intake-' + role.replace('_', '-'), 'tools': tools,
-            'prompt': 'Thực hiện đúng vai trò được backend giao. Chỉ sửa repo được cấp quyền. '
+            'prompt': 'Thực hiện đúng vai trò được orchestrator giao. Lưu tài liệu của lượt vào documents/. '
+                      'Chỉ sửa nội dung repo khi task và quyền ghi cho phép. '
                       'Chỉ chạy lệnh kiểm tra được cấp. Không gọi subagent, GitHub write API, push hoặc merge.',
             'permissions': {'rules': rules},
-        }, role)
+        }, role, writable_repos=writable)
         key = key or role
         def connected(session_id):
             state.setdefault('sessions', {})[key] = session_id
@@ -196,7 +194,8 @@ class DeliveryWorkflow:
                     'ghi rõ điều chưa kiểm chứng. Khi cần prerequisite hoặc phạm vi gồm nhiều feature độc lập chưa '
                     'phù hợp thực hiện một lượt, đặt implement_now=false và nêu phần cần làm trước/chia nhỏ. '
                     'Tôn trọng yêu cầu chỉ phân tích/không triển khai nếu có trong tin người dùng. '
-                    'implement_now chỉ được true khi prerequisites rỗng. Chỉ đọc, không sửa file.',
+                    'implement_now chỉ được true khi prerequisites rỗng. Chỉ đọc checkout. '
+                    'Lưu đánh giá vào documents/implementation-readiness.md.',
                     {'request': job.get('message', ''), 'dossier': dossier, 'intake_review': intake_review,
                      'repo_paths': {name: path.relative_to(repos.workspace).as_posix()
                                     for name, path in repos.repos.items()}},
@@ -262,7 +261,8 @@ class DeliveryWorkflow:
                     progress('reviewing_task', f'Agent khác đang review {plan["id"]}, lượt {round_}/3.', f'{plan["id"]}:review:{round_}')
                     run['review'] = self.ask('review_task',
                         'Reviewer độc lập: kiểm tra code thực tế, spec compliance và code quality. '
-                        'Không tin summary của implementer nếu thiếu bằng chứng. Chỉ đọc, không sửa. '
+                        'Không tin summary của implementer nếu thiếu bằng chứng. Chỉ đọc checkout. '
+                        'Lưu ghi chú review vào documents/review-<task-id>.md theo ID của task. '
                         'Nêu rõ những điểm cần sửa trong findings.',
                         {'dossier': dossier, 'task': plan, 'diff': repos.diff(plan['repositories'], task['base_commits']), 'checks': run['checks']},
                         state, repos, save, manager.read_token, job=job,
@@ -305,7 +305,7 @@ class DeliveryWorkflow:
             progress('reviewing_pr', 'Đang đánh giá toàn bộ thay đổi và các PR theo specification.', 'final-review')
             state['final_review'] = self.ask('review_pr',
                 'Đánh giá tổng thể diff, toàn bộ acceptance criteria, task review và kết quả kiểm tra. '
-                'Nêu rõ những điểm cần sửa trong findings. Không quyết định merge.',
+                'Nêu rõ những điểm cần sửa trong findings. Lưu báo cáo vào documents/pr-review.md. Không quyết định merge.',
                 {'dossier': dossier, 'tasks': [{'plan': task['plan'], 'status': task['status'],
                                                'review': task['runs'][str(task['round'])]['review'],
                                                'checks': [{key: value for key, value in check.items() if key != 'output'}

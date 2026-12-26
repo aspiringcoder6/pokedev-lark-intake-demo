@@ -5,6 +5,7 @@ import re
 
 from ..control import RunnerHandle
 from .docker import DockerLifecycle
+from skill_steps import DOCUMENTS
 
 
 class WorkspaceDockerLifecycle(DockerLifecycle):
@@ -24,6 +25,10 @@ class WorkspaceDockerLifecycle(DockerLifecycle):
 
     def allow_workspace_access(self):
         self.workspace.mkdir(parents=True, exist_ok=True)
+        documents = self.workspace / DOCUMENTS
+        if documents.is_symlink():
+            raise ValueError('Thư mục tài liệu của hồ sơ không được là symlink.')
+        documents.mkdir(exist_ok=True)
         if hasattr(os, 'chown') and os.geteuid() == 0:
             for _, directories, files, descriptor in os.fwalk(self.workspace, follow_symlinks=False):
                 owner = os.fstat(descriptor)

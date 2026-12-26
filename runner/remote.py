@@ -10,7 +10,7 @@ from uuid import UUID
 
 from aiohttp import web
 
-from skill_steps import ROOT, SKILLS
+from skill_steps import ROOT, SKILLS, skill_documents
 from utils.kiro_login import load_login
 
 from .control import MAX_FRAME_SIZE, RunnerControl
@@ -193,12 +193,11 @@ class RemoteKiro:
             if not uri.startswith('skill://'):
                 raise ValueError('Runner chỉ hỗ trợ tài liệu skill đã khai báo.')
             path = (ROOT / uri.removeprefix('skill://')).resolve()
-            if not path.is_relative_to(SKILLS) or not path.is_file():
+            if path.name != 'SKILL.md' or path.parent.parent != SKILLS.resolve() or not path.is_file():
                 raise ValueError('Tài liệu skill nằm ngoài phạm vi runner.')
             selected.append(path.relative_to(SKILLS).as_posix())
-            for resource in path.parent.rglob('*'):
-                if resource.is_file() and resource.resolve().is_relative_to(SKILLS):
-                    files[resource.relative_to(SKILLS).as_posix()] = resource.read_text(encoding='utf-8')
+            for resource in skill_documents(path.parent):
+                files[resource.relative_to(SKILLS).as_posix()] = resource.read_text(encoding='utf-8')
         return selected, files
 
     def call(self, job, base, prompt, *, agent, timeout, on_session, workspace, session_id, github_token, decision):

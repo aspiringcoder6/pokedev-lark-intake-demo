@@ -31,7 +31,8 @@ HOST = (
     'Mô tả Service Catalog là căn cứ về repo và chức năng, không xác nhận chi tiết triển khai trong mã nguồn. '
     'Đọc GitHub qua các tool MCP Gateway được cấp. Token GitHub ở backend; phiên agent không được push hoặc merge. '
     'Giữ thông tin xác thực ngoài kết quả phân tích. '
-    'Chỉ dùng các tool được cấp để đọc và bàn giao kết quả. Không chạy CLI native hoặc triển khai code. '
+    'Chỉ dùng các tool được cấp để đọc, ghi tài liệu hồ sơ vào documents/ và bàn giao kết quả. '
+    'Không chạy CLI native hoặc triển khai code. '
     'Áp dụng tiêu chí phân tích của skill cho dữ liệu hiện có và ghi rõ phần chưa kiểm chứng. '
     'Dùng mã hồ sơ do backend quản lý. Backend gửi câu hỏi, lưu lựa chọn và xuất HTML.'
 )
@@ -341,8 +342,10 @@ class IntakeWorkflow:
     def assess(self, state, step, on_session):
         step('analyzing_impact', 'Đang phân tích lần lượt ảnh hưởng kỹ thuật và ảnh hưởng yêu cầu trong phiên Kiro.')
         roles = {
-            'impact-code': 'Rà ảnh hưởng kỹ thuật tới code, dữ liệu, API, kiểm thử và triển khai bằng các skill thiết kế.',
-            'impact-requirements': 'Rà ảnh hưởng yêu cầu tới quy tắc nghiệp vụ, tiêu chí nghiệm thu và kiểm thử bằng các skill được cung cấp.',
+            'impact-code': ('Rà ảnh hưởng kỹ thuật tới code, dữ liệu, API, kiểm thử và triển khai. '
+                            'Lưu báo cáo vào documents/impact-code.md.'),
+            'impact-requirements': ('Rà ảnh hưởng tới nghiệp vụ, tiêu chí nghiệm thu và kiểm thử. '
+                                    'Lưu báo cáo vào documents/impact-requirements.md.'),
         }
 
         def analyze(role, task):
@@ -385,6 +388,7 @@ class IntakeWorkflow:
         option = next(item for item in state['assessment']['options'] if item['id'] == chosen)
         step('planning', f'Đang lập kế hoạch theo phương án {chosen} người dùng đã chọn.')
         def validate_plan(value):
+            'Lưu các phương án và đề xuất vào documents/options.md. '
             validate_spec(state['brief'] | value)
             return value
         plan = self.ask_model(
